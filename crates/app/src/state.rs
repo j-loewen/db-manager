@@ -33,8 +33,8 @@ pub struct Conn {
     pub groups: HashSet<ObjectKind>,
     /// Tables whose indexes and triggers are shown.
     pub tables: HashSet<String>,
-    /// Folders below a table that were closed.
-    pub closed: HashSet<(String, ObjectKind)>,
+    /// Folders below a table that were opened.
+    pub folders: HashSet<(String, ObjectKind)>,
 }
 
 impl Default for Conn {
@@ -46,7 +46,7 @@ impl Default for Conn {
             expanded: false,
             groups: HashSet::from([ObjectKind::Table]),
             tables: HashSet::new(),
-            closed: HashSet::new(),
+            folders: HashSet::new(),
         }
     }
 }

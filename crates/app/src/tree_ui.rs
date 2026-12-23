@@ -193,7 +193,7 @@ impl Rows<'_> {
             }
             // The keys first.
             all.sort_by_key(|o| (!o.automatic, o.name.to_lowercase()));
-            let expanded = found || !s.closed.contains(&(table.to_string(), kind));
+            let expanded = found || s.folders.contains(&(table.to_string(), kind));
             self.folder(Node::Below(id.into(), table.into(), kind), kind, all.len(), level, expanded);
             for o in all.into_iter().filter(|_| expanded) {
                 let row = TreeRow {
@@ -268,8 +268,8 @@ pub fn toggle(a: &mut App, index: i32) {
         Node::Group(_, kind) => drop(conn.groups.insert(kind)),
         Node::Below(_, table, kind) => {
             let folder = (table, kind);
-            if !conn.closed.remove(&folder) {
-                conn.closed.insert(folder);
+            if !conn.folders.remove(&folder) {
+                conn.folders.insert(folder);
             }
         }
         Node::Object(_, o) if o.kind.has_rows() => {
