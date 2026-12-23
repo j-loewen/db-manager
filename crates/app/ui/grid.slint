@@ -279,6 +279,12 @@ export component GridView inherits Rectangle {
                         selection-foreground-color: Theme.text;
                         accessible-label: "Filter " + col.title;
                         text: col.filter;
+                        init => {
+                            if (GridState.focus-filter == col.index) {
+                                GridState.focus-filter = -1;
+                                self.focus();
+                            }
+                        }
                         property <string> outside: col.filter;
                         changed outside => { if (self.text != self.outside) { self.text = self.outside; } }
                         edited => { GridState.filter-edited(col.index, self.text); }

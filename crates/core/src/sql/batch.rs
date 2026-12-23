@@ -1,5 +1,6 @@
 //! `GO`, which is no SQL: SQL Server's tools cut a script into batches at
-//! lines with only this word, and send them one after the other.
+//! lines with only this word, and send them one after the other. Oracle's do
+//! the same at lines with only a `/`.
 
 use super::split::{Verb, statements};
 use super::token::{Token, TokenKind, tokenize};
@@ -22,9 +23,12 @@ pub fn batches(sql: &str, kind: DbKind) -> Vec<Batch> {
     let mut code = false;
     let mut i = 0;
     while i < all.len() {
-        if kind == DbKind::SqlServer
-            && let Some((next, times)) = go(sql, &all, i)
-        {
+        let end = match kind {
+            DbKind::SqlServer => go(sql, &all, i),
+            DbKind::Oracle if is_slash(sql, &all[i]) => Some((i + 1, 1)),
+            _ => None,
+        };
+        if let Some((next, times)) = end {
             if code {
                 out.push(Batch { range: start..all[i].start, times });
             }
@@ -40,6 +44,15 @@ pub fn batches(sql: &str, kind: DbKind) -> Vec<Batch> {
         out.push(Batch { range: start..sql.len(), times: 1 });
     }
     out
+}
+
+/// A `/` alone in its line.
+pub(super) fn is_slash(sql: &str, t: &Token) -> bool {
+    let blank = |s: &str| s.trim().is_empty();
+    t.kind == TokenKind::Operator
+        && t.text(sql) == "/"
+        && blank(sql[..t.start].rsplit('\n').next().unwrap_or_default())
+        && blank(sql[t.end..].split('\n').next().unwrap_or_default())
 }
 
 /// Whether a GO line starts at this token: the token after it, and its count.
@@ -70,6 +83,11 @@ fn go(sql: &str, all: &[Token], i: usize) -> Option<(usize, u32)> {
 /// Blocks and routines, which the formatter does not know.
 pub(super) fn has_blocks(sql: &str, code: &[Token], kind: DbKind) -> bool {
     let word = |i: usize| code.get(i).filter(|t| t.kind == TokenKind::Word).map(|t| t.text(sql).to_uppercase());
+    if kind == DbKind::Oracle {
+        return statements(sql, code, true, kind)
+            .iter()
+            .any(|p| matches!(p.verb, Verb::Routine | Verb::CreateTrigger | Verb::Block));
+    }
     let block = |i: usize| match word(i).as_deref() {
         Some("WHILE" | "TRY" | "CATCH" | "GOTO") => true,
         Some("IF") => !matches!(word(i + 1).as_deref(), Some("EXISTS")) || i == 0,
@@ -80,8 +98,8 @@ pub(super) fn has_blocks(sql: &str, code: &[Token], kind: DbKind) -> bool {
         || statements(sql, code, true, kind).iter().any(|p| matches!(p.verb, Verb::Routine | Verb::CreateTrigger))
 }
 
-/// Changes something, or may. Only for SQL Server, which has no read-only
-/// connections; it protects from mistakes, not from intent.
+/// Changes something, or may. For SQL Server and Oracle, which have no
+/// read-only connections; it protects from mistakes, not from intent.
 pub fn may_write(sql: &str, kind: DbKind) -> bool {
     const WRITES: &[&str] = &[
         "INSERT",
@@ -114,6 +132,21 @@ pub fn may_write(sql: &str, kind: DbKind) -> bool {
         "NEXT",
     ];
     const READS: &[&str] = &["SELECT", "WITH", "DECLARE", "SET", "PRINT", "USE", "IF", "BEGIN", "WAITFOR"];
+    if kind == DbKind::Oracle {
+        // A block can call anything without a word that tells so.
+        let code: Vec<Token> = tokenize(sql, kind).into_iter().filter(Token::is_code).collect();
+        return statements(sql, &code, false, kind).iter().any(|p| {
+            let words: Vec<String> = code[p.range.clone()]
+                .iter()
+                .filter(|t| t.kind == TokenKind::Word)
+                .map(|t| t.text(sql).to_uppercase())
+                .collect();
+            let first = words.first().map(String::as_str);
+            let session = first == Some("ALTER") && words.get(1).is_some_and(|w| w == "SESSION");
+            let reads = matches!(first, None | Some("SELECT" | "WITH")) || session;
+            !reads || (!session && words.iter().any(|w| WRITES.contains(&w.as_str())))
+        });
+    }
     batches(sql, kind).iter().any(|b| {
         let text = &sql[b.range.clone()];
         let code: Vec<Token> = tokenize(text, kind).into_iter().filter(Token::is_code).collect();

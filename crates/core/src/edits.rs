@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, HashMap};
 /// and the values of all columns.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Row {
-    pub row_id: Option<i64>,
+    pub row_id: Option<Value>,
     pub values: Vec<Value>,
 }
 
@@ -21,26 +21,25 @@ pub struct RowKey(Vec<u8>);
 impl RowKey {
     pub fn of(table: &TableInfo, row: &Row) -> Option<RowKey> {
         let mut out = Vec::new();
-        match &table.identity {
-            Identity::RowId(_) => out.extend(row.row_id?.to_le_bytes()),
-            Identity::Key(cols) => {
-                for &c in cols {
-                    let (tag, bytes): (u8, Vec<u8>) = match &row.values[c] {
-                        Value::Null => (0, Vec::new()),
-                        Value::Int(i) => (1, i.to_le_bytes().to_vec()),
-                        Value::Real(r) => (2, r.to_le_bytes().to_vec()),
-                        Value::Text(s) => (3, s.as_bytes().to_vec()),
-                        Value::Decimal(s) => (5, s.as_bytes().to_vec()),
-                        Value::Blob(b) => (4, b.clone()),
-                        // A key too long to hold cannot identify the row.
-                        Value::Big { .. } => return None,
-                    };
-                    out.push(tag);
-                    out.extend((bytes.len() as u64).to_le_bytes());
-                    out.extend(bytes);
-                }
-            }
+        let parts: Vec<&Value> = match &table.identity {
+            Identity::RowId(_) => vec![row.row_id.as_ref()?],
+            Identity::Key(cols) => cols.iter().map(|&c| &row.values[c]).collect(),
             Identity::None(_) => return None,
+        };
+        for value in parts {
+            let (tag, bytes): (u8, Vec<u8>) = match value {
+                Value::Null => (0, Vec::new()),
+                Value::Int(i) => (1, i.to_le_bytes().to_vec()),
+                Value::Real(r) => (2, r.to_le_bytes().to_vec()),
+                Value::Text(s) => (3, s.as_bytes().to_vec()),
+                Value::Decimal(s) => (5, s.as_bytes().to_vec()),
+                Value::Blob(b) => (4, b.clone()),
+                // A key too long to hold cannot identify the row.
+                Value::Big { .. } => return None,
+            };
+            out.push(tag);
+            out.extend((bytes.len() as u64).to_le_bytes());
+            out.extend(bytes);
         }
         Some(RowKey(out))
     }
@@ -147,7 +146,10 @@ impl Edits {
             let set: Vec<String> = edit
                 .set
                 .iter()
-                .map(|(&c, v)| format!("{} = {}", kind.quote(&table.columns[c].name), new_value(kind, v, &mut params)))
+                .map(|(&c, v)| {
+                    let column = &table.columns[c];
+                    format!("{} = {}", kind.quote(&column.name), new_value(kind, column, v, &mut params, preview))
+                })
                 .collect();
             let changed: Vec<usize> = edit.set.keys().copied().collect();
             let cond = condition(kind, table, &edit.original, &changed, &mut params, preview);
@@ -156,11 +158,16 @@ impl Edits {
         }
         for (i, row) in self.new_rows.iter().enumerate() {
             let mut params = Vec::new();
-            let sql = if row.is_empty() {
+            let sql = if row.is_empty() && kind == DbKind::Oracle {
+                let first = table.columns.iter().find(|c| !c.generated || c.auto).or(table.columns.first());
+                let first = first.map(|c| kind.quote(&c.name)).unwrap_or_default();
+                format!("INSERT INTO {name} ({first}) VALUES (DEFAULT)")
+            } else if row.is_empty() {
                 format!("INSERT INTO {name} DEFAULT VALUES")
             } else {
                 let cols: Vec<String> = row.keys().map(|&c| kind.quote(&table.columns[c].name)).collect();
-                let marks: Vec<String> = row.values().map(|v| new_value(kind, v, &mut params)).collect();
+                let marks: Vec<String> =
+                    row.iter().map(|(&c, v)| new_value(kind, &table.columns[c], v, &mut params, preview)).collect();
                 format!("INSERT INTO {name} ({}) VALUES ({})", cols.join(", "), marks.join(", "))
             };
             out.push((Origin::New(i), Statement { sql, params }));
@@ -189,12 +196,71 @@ pub fn cell(kind: DbKind, table: &TableInfo, row: &Row, col: usize) -> Statement
 
 /// A value to write. Typed databases reject a NULL of another type, so it
 /// stands in the text.
-fn new_value(kind: DbKind, v: &Value, params: &mut Vec<Value>) -> String {
-    if v.is_null() && kind.is_server() {
+fn new_value(kind: DbKind, column: &ColumnInfo, v: &Value, params: &mut Vec<Value>, preview: bool) -> String {
+    // For Oracle, empty text is NULL.
+    let empty = kind == DbKind::Oracle && matches!(v, Value::Text(t) if t.is_empty());
+    if (v.is_null() || empty) && kind.is_server() {
         return "NULL".into();
     }
     params.push(v.clone());
-    kind.param(params.len())
+    let p = kind.param(params.len());
+    match column.base_type().as_str() {
+        "xmltype" if kind == DbKind::Oracle => format!("XMLTYPE({p})"),
+        "boolean" if kind == DbKind::Oracle && !preview => format!("TO_BOOLEAN({p})"),
+        _ => p,
+    }
+}
+
+/// `column = value` for Oracle, by the column's type; None for types that
+/// cannot be compared.
+fn same_oracle(
+    name: &str,
+    column: &ColumnInfo,
+    value: &Value,
+    params: &mut Vec<Value>,
+    preview: bool,
+) -> Option<String> {
+    let base = column.base_type();
+    let lob = matches!(base.as_str(), "clob" | "nclob" | "blob" | "json" | "xmltype");
+    if crate::query::is_opaque(column) || base == "vector" {
+        return None;
+    }
+    let mut param = |v: Value| {
+        params.push(v);
+        DbKind::Oracle.param(params.len())
+    };
+    if lob && !preview {
+        let whole = crate::query::readable(DbKind::Oracle, column);
+        // Outside of a LOB column a parameter can have 4000 bytes at most.
+        return Some(match value {
+            Value::Blob(b) => {
+                let mut parts = vec![format!("DBMS_LOB.GETLENGTH({whole}) = {}", param(Value::Int(b.len() as i64)))];
+                for (n, part) in b.chunks(2000).enumerate() {
+                    let p = param(Value::Blob(part.to_vec()));
+                    let (len, at) = (part.len(), n * 2000 + 1);
+                    parts.push(format!("DBMS_LOB.COMPARE({whole}, TO_BLOB({p}), {len}, {at}, 1) = 0"));
+                }
+                parts.join(" AND ")
+            }
+            v => {
+                let (text, mut parts) = (v.to_text(), Vec::new());
+                let mut rest = text.as_ref();
+                while !rest.is_empty() {
+                    let (part, more) = rest.split_at(rest.floor_char_boundary(4000));
+                    parts.push(format!("TO_CLOB({})", param(Value::text(part))));
+                    rest = more;
+                }
+                format!("DBMS_LOB.COMPARE({whole}, {}) = 0", parts.join(" || "))
+            }
+        });
+    }
+    let p = &param(value.clone());
+    Some(match base.as_str() {
+        _ if preview => format!("{name} = {p}"),
+        "binary_float" => format!("{name} = TO_BINARY_FLOAT({p})"),
+        "boolean" => format!("{name} = TO_BOOLEAN({p})"),
+        _ => format!("{name} = {p}"),
+    })
 }
 
 /// `column = value` for SQL Server, by the column's type; None for types that
@@ -247,7 +313,22 @@ fn condition(
                 params.push(Value::Int(*len as i64));
                 parts.push(format!("DATALENGTH({name}) = {}", kind.param(params.len())));
             }
+            // The length of the types whose length is asked for.
+            Value::Big { len, .. } if kind == DbKind::Oracle && crate::query::is_long(kind, &table.columns[col]) => {
+                params.push(Value::Int(*len as i64));
+                parts.push(format!("DBMS_LOB.GETLENGTH({name}) = {}", kind.param(params.len())));
+            }
             Value::Big { .. } => {}
+            // Not NULL, but EMPTY_CLOB(); a parameter would be NULL.
+            Value::Text(t) if kind == DbKind::Oracle && t.is_empty() => {
+                parts.push(format!("DBMS_LOB.GETLENGTH({name}) = 0"));
+            }
+            Value::Blob(b) if kind == DbKind::Oracle && b.is_empty() => {
+                parts.push(format!("DBMS_LOB.GETLENGTH({name}) = 0"));
+            }
+            _ if kind == DbKind::Oracle => {
+                parts.extend(same_oracle(&name, &table.columns[col], value, params, preview));
+            }
             _ if kind == DbKind::SqlServer => {
                 let p = kind.param(params.len() + 1);
                 let column = &table.columns[col];
@@ -271,8 +352,8 @@ fn condition(
     for &c in check.iter().filter(|c| !key.contains(c)) {
         same(c, params);
     }
-    if let (Identity::RowId(name), Some(id)) = (&table.identity, row.row_id) {
-        params.push(Value::Int(id));
+    if let (Identity::RowId(name), Some(id)) = (&table.identity, &row.row_id) {
+        params.push(id.clone());
         parts.insert(0, format!("{name} = {}", kind.param(params.len())));
     }
     parts.join(" AND ")
@@ -316,7 +397,7 @@ mod tests {
     }
 
     fn row(id: i64) -> Row {
-        Row { row_id: Some(id), values: vec![Value::Int(id), Value::text("it's"), Value::Null] }
+        Row { row_id: Some(Value::Int(id)), values: vec![Value::Int(id), Value::text("it's"), Value::Null] }
     }
 
     #[test]

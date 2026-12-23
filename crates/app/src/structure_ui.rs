@@ -99,16 +99,29 @@ fn text_of(t: &TableInfo, part: &Part, kind: DbKind) -> Result<(String, &'static
         }
         None if t.kind == ObjectKind::View => {
             let hidden = t.sql.starts_with("-- The text of this view");
-            Ok((t.sql.clone(), if hidden { "Its text is encrypted, or you may not see it" } else { "" }))
+            let locked = match () {
+                () if hidden => "Its text is encrypted, or you may not see it",
+                () if t.sql.starts_with("CREATE MATERIALIZED") => "Change a materialized view with a query",
+                () => "",
+            };
+            Ok((t.sql.clone(), locked))
         }
         None => {
             let mut sql = t.sql.clone();
-            let more =
-                t.indexes.iter().filter(|i| !i.automatic).map(|i| &i.sql).chain(t.triggers.iter().map(|t| &t.sql));
-            for s in more.filter(|s| !s.is_empty()) {
-                // SQL Server wants a trigger alone in its batch.
-                sql.push_str(if kind == DbKind::SqlServer { "\nGO\n\n" } else { ";\n\n" });
+            let indexes = t.indexes.iter().filter(|i| !i.automatic).map(|i| &i.sql);
+            // SQL Server wants a trigger alone in its batch.
+            let end = if kind == DbKind::SqlServer { "\nGO\n\n" } else { ";\n\n" };
+            for s in indexes.filter(|s| !s.is_empty()) {
+                sql.push_str(end);
                 sql.push_str(s);
+            }
+            let mut end = end;
+            for s in t.triggers.iter().map(|t| &t.sql).filter(|s| !s.is_empty()) {
+                sql.push_str(end);
+                sql.push_str(s);
+                if kind == DbKind::Oracle {
+                    end = "\n/\n\n";
+                }
             }
             Ok((sql, "Change a table in the visual editor, or with a query"))
         }
@@ -186,7 +199,7 @@ fn facts(t: &TableInfo, part: &Part, kind: DbKind) -> Vec<StructureItem> {
         Some((_, name)) => {
             let Some(x) = t.triggers.iter().find(|x| x.name == *name) else { return Vec::new() };
             out.push(("Runs", trigger_events(kind, &x.sql)));
-            if kind == DbKind::SqlServer {
+            if kind.is_server() {
                 out.push(("Enabled", if x.disabled { "no" } else { "yes" }.into()));
             }
         }
@@ -404,10 +417,12 @@ fn save_now(a: &mut App, id: i32, conn: &str, sql: String) {
         let part = part.as_ref().map(|p| (p.0, p.1.as_str()));
         let all = replace(kind, &now, part, &sql).map_err(|e| (e, None))?;
         let main = all.iter().find(|s| !s.starts_with("DROP ")).cloned().unwrap_or_default();
-        s.change_structure(all).await.map_err(|e| {
-            let line = e.offset.and_then(|at| main.get(..at)).map(|s| s.matches('\n').count());
-            (e.message, line)
-        })
+        let Err(mut e) = s.change_structure(all).await else { return Ok(()) };
+        let line = e.offset.and_then(|at| main.get(..at)).map(|s| s.matches('\n').count());
+        if kind == DbKind::Oracle && part.is_some() {
+            put_back(&*s, &now, part, &old, &mut e.message).await;
+        }
+        Err((e.message, line))
     };
     a.spawn(work, move |a, r| {
         let Some(t) = tab(a, id) else { return };
@@ -435,6 +450,33 @@ fn save_now(a: &mut App, id: i32, conn: &str, sql: String) {
             show(a, id);
         }
         tabs::bar(a);
+    });
+}
+
+/// Oracle keeps a trigger with errors, and an index dropped: what was there
+/// before comes back.
+async fn put_back(
+    s: &dyn dbm_drivers::Session,
+    before: &TableInfo,
+    part: Option<(ObjectKind, &str)>,
+    old: &str,
+    message: &mut String,
+) {
+    let all = match part {
+        Some((ObjectKind::Index, _)) => vec![old.to_string()],
+        _ => replace(DbKind::Oracle, before, part, old).unwrap_or_default(),
+    };
+    // Fails also when nothing was changed yet, so what is there now counts.
+    let _ = s.change_structure(all).await;
+    let part = part.map(|p| (p.0, p.1.to_string()));
+    let now = s.table(&before.full_name()).await.ok();
+    let back = now.and_then(|t| text_of(&t, &part, DbKind::Oracle).ok()).is_some_and(|t| t.0 == old);
+    *message = message
+        .replace("was created, but it has errors and cannot be used:", "has errors:")
+        .replace("\nThe statements before this one were carried out.", "");
+    message.push_str(match back {
+        true => "\nIt was not saved; the version before is still in use.",
+        false => "\nThe version before could not be put back. Copy your text and make it with a query.",
     });
 }
 
@@ -485,8 +527,7 @@ pub fn copy_sql(a: &mut App) {
 // --- Changing ------------------------------------------------------------------------
 
 fn column(kind: DbKind) -> NewColumn {
-    let text = if kind == DbKind::Sqlite { "TEXT" } else { "nvarchar(100)" };
-    NewColumn { r#type: text.into(), ..Default::default() }
+    NewColumn { r#type: kind.usual_types().1.into(), ..Default::default() }
 }
 
 fn set_types(a: &App, conn: &str) {
@@ -505,8 +546,7 @@ pub fn new_table(a: &mut App, conn: &str) {
     let d = ui.global::<DialogState>();
     d.set_single_column(false);
     let kind = a.kind(conn);
-    let number = if kind == DbKind::Sqlite { "INTEGER" } else { "int" };
-    let id = NewColumn { name: "id".into(), r#type: number.into(), key: true, ..Default::default() };
+    let id = NewColumn { name: "id".into(), r#type: kind.usual_types().0.into(), key: true, ..Default::default() };
     d.set_columns(ModelRc::new(VecModel::from(vec![id, column(kind)])));
     dialogs::structure(a, conn, move |a| {
         let name = a.ui().global::<DialogState>().get_name();
@@ -521,7 +561,10 @@ pub fn new_table(a: &mut App, conn: &str) {
 
 pub fn dialog_add_column(a: &mut App) {
     let types = a.ui().global::<DialogState>().get_types();
-    let kind = if types.iter().any(|t| t == "TEXT") { DbKind::Sqlite } else { DbKind::SqlServer };
+    let same = |k: &DbKind| {
+        k.types().iter().copied().eq(types.iter().map(|t| t.to_string()).collect::<Vec<_>>().iter().map(String::as_str))
+    };
+    let kind = DbKind::ALL.into_iter().find(same).unwrap_or_default();
     let columns = a.ui().global::<DialogState>().get_columns();
     if let Some(m) = columns.as_any().downcast_ref::<VecModel<NewColumn>>() {
         m.push(column(kind));
@@ -589,7 +632,7 @@ pub fn rename_table(a: &mut App, conn: &str, name: &str) {
         let new = a.ui().global::<DialogState>().get_name().trim().to_string();
         accept(a);
         if !new.is_empty() {
-            let new = schema::full_name(schema.as_deref(), &new);
+            let new = schema::full_name(schema.as_deref(), &kind.stored_name(&new));
             for t in a.tabs.iter_mut().filter(|t| t.conn == conn) {
                 match &mut t.page {
                     Page::Table(p) if p.name.eq_ignore_ascii_case(&old) => {

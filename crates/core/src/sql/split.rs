@@ -1,6 +1,6 @@
 //! Finding the statements in SQL text.
 
-use super::batch::batches;
+use super::batch::{batches, is_slash};
 use super::token::{Token, TokenKind, tokenize};
 use crate::dialect::DbKind;
 use std::ops::Range;
@@ -17,6 +17,8 @@ pub enum Verb {
     Drop,
     /// A procedure or function: everything after it belongs to it.
     Routine,
+    /// PL/SQL to run: BEGIN or DECLARE up to its last END.
+    Block,
     /// Anything else.
     Other,
 }
@@ -44,9 +46,20 @@ pub fn statements(sql: &str, code: &[Token], loose: bool, db: DbKind) -> Vec<Pie
     let mut waiting = false;
     // INSERT without its VALUES or SELECT yet.
     let mut needs_rows = false;
+    let plsql = db == DbKind::Oracle;
+    // In PL/SQL: open blocks, and whether the last one was just closed.
+    let (mut open, mut ended) = (0usize, false);
+    let slash = |i: usize| plsql && code.get(i).is_some_and(|t| is_slash(sql, t));
     // Inside a trigger: open BEGIN and CASE blocks; None before BEGIN.
     let mut blocks: Option<usize> = None;
     for (i, token) in code.iter().enumerate() {
+        if slash(i) {
+            if i > start {
+                out.push(Piece { range: start..i, verb });
+            }
+            start = i + 1;
+            continue;
+        }
         match token.kind {
             TokenKind::Open => depth += 1,
             TokenKind::Close => depth = depth.saturating_sub(1),
@@ -55,10 +68,28 @@ pub fn statements(sql: &str, code: &[Token], loose: bool, db: DbKind) -> Vec<Pie
         if i == start {
             depth = usize::from(token.kind == TokenKind::Open);
             blocks = None;
-            verb = first_verb(&word, i);
+            verb = if plsql { first_verb_oracle(&word, i) } else { first_verb(&word, i) };
             let w = word(i);
             waiting = w == "WITH" || w == "EXPLAIN";
             needs_rows = w == "INSERT" || w == "REPLACE";
+            (open, ended) = (usize::from(w == "BEGIN"), false);
+        } else if plsql && is_unit(verb) {
+            match word(i).as_str() {
+                "BEGIN" => open += 1,
+                "IF" | "LOOP" | "CASE" if word(i - 1) != "END" => open += 1,
+                "END" => (open, ended) = (open.saturating_sub(1), true),
+                _ => {}
+            }
+            if token.kind == TokenKind::Semicolon {
+                // Declared procedures end like the whole; what follows tells.
+                let over = ended && open == 0 && (word(start) == "BEGIN" || begins_oracle(&word(i + 1)));
+                if over && i + 1 < code.len() {
+                    out.push(Piece { range: start..i + 1, verb });
+                    start = i + 1;
+                }
+                ended = false;
+            }
+            continue;
         } else if verb == Verb::Routine {
             continue;
         } else if verb == Verb::CreateTrigger {
@@ -97,6 +128,57 @@ pub fn statements(sql: &str, code: &[Token], loose: bool, db: DbKind) -> Vec<Pie
         out.push(Piece { range: start..code.len(), verb });
     }
     out
+}
+
+/// PL/SQL, which has semicolons inside and needs its last one.
+pub fn is_unit(verb: Verb) -> bool {
+    matches!(verb, Verb::Routine | Verb::CreateTrigger | Verb::Block)
+}
+
+fn first_verb_oracle(word: &dyn Fn(usize) -> String, i: usize) -> Verb {
+    match word(i).as_str() {
+        "BEGIN" | "DECLARE" => return Verb::Block,
+        // ALTER PROCEDURE p COMPILE
+        "ALTER" => return Verb::Alter,
+        "CREATE" => {}
+        _ => return first_verb(word, i),
+    }
+    let mut n = i + 1;
+    while matches!(word(n).as_str(), "OR" | "REPLACE" | "EDITIONABLE" | "NONEDITIONABLE") {
+        n += 1;
+    }
+    match word(n).as_str() {
+        "PROCEDURE" | "FUNCTION" | "PACKAGE" => Verb::Routine,
+        "TRIGGER" => Verb::CreateTrigger,
+        "TYPE" if word(n + 1) == "BODY" => Verb::Routine,
+        "TYPE" => Verb::Other,
+        _ => first_verb(word, i),
+    }
+}
+
+/// A word that starts a statement and cannot follow inside a declaration.
+fn begins_oracle(w: &str) -> bool {
+    matches!(
+        w,
+        "SELECT"
+            | "INSERT"
+            | "UPDATE"
+            | "DELETE"
+            | "MERGE"
+            | "WITH"
+            | "CREATE"
+            | "ALTER"
+            | "DROP"
+            | "TRUNCATE"
+            | "GRANT"
+            | "REVOKE"
+            | "COMMIT"
+            | "ROLLBACK"
+            | "DECLARE"
+            | "COMMENT"
+            | "CALL"
+            | "EXPLAIN"
+    )
 }
 
 fn first_verb(word: &dyn Fn(usize) -> String, i: usize) -> Verb {
@@ -143,7 +225,9 @@ fn begins(w: &str, prev: &str, next: &str, before: Option<TokenKind>, after: Opt
         "CREATE" | "DROP" | "ALTER" => object,
         "WITH" => {
             next == "RECURSIVE"
-                || (matches!(after, Some(TokenKind::Word | TokenKind::Quoted)) && !matches!(next, "TIES" | "CHECK"))
+                || (matches!(after, Some(TokenKind::Word | TokenKind::Quoted))
+                    && !matches!(next, "TIES" | "CHECK" | "READ" | "TIME" | "LOCAL" | "ROWID")
+                    && prev != "START")
         }
         "PRAGMA" | "EXPLAIN" => !next.is_empty() && prev != "AS",
         _ => false,
@@ -222,12 +306,17 @@ pub fn script(sql: &str, kind: DbKind) -> Vec<Statement> {
     }
     for p in statements(sql, &code, false, kind) {
         let mut tokens = &code[p.range];
-        while let [rest @ .., last] = tokens
+        let unit = kind == DbKind::Oracle && is_unit(p.verb);
+        while !unit
+            && let [rest @ .., last] = tokens
             && last.kind == TokenKind::Semicolon
         {
             tokens = rest;
         }
         let (Some(first), Some(last)) = (tokens.first(), tokens.last()) else { continue };
+        if tokens.iter().all(|t| t.kind == TokenKind::Semicolon) {
+            continue;
+        }
         let pieces = statements(sql, tokens, true, kind);
         let warning = pieces.iter().find_map(|p| warning(sql, &tokens[p.range.clone()], p.verb));
         out.push(Statement { range: first.start..last.end, joined: pieces.len() > 1, warning });
@@ -318,6 +407,9 @@ mod tests {
             "CREATE TABLE t (a REFERENCES b ON DELETE CASCADE ON UPDATE SET NULL)",
             "CREATE VIEW v AS SELECT replace(a, 'b', 'c') FROM t",
             "EXPLAIN QUERY PLAN SELECT 1",
+            "SELECT a FROM t START WITH b IS NULL CONNECT BY PRIOR a = b",
+            "CREATE TABLE t (a TIMESTAMP WITH TIME ZONE, b TIMESTAMP WITH LOCAL TIME ZONE)",
+            "CREATE VIEW v AS SELECT 1 FROM t WITH READ ONLY",
         ] {
             assert_eq!(loose(one), vec![one]);
         }
@@ -336,6 +428,28 @@ mod tests {
         let w = |sql| script(sql, DbKind::SqlServer)[0].warning.clone();
         assert_eq!(w("USE shop DROP TABLE t"), Some(Warning::Drop));
         assert_eq!(w("INSERT INTO t EXEC p"), None);
+    }
+
+    #[test]
+    fn blocks_of_oracle() {
+        let split = |sql: &'static str| -> Vec<&'static str> {
+            script(sql, DbKind::Oracle).into_iter().map(|s| &sql[s.range]).collect()
+        };
+        let anonymous = "BEGIN IF a THEN FOR i IN 1..2 LOOP NULL; END LOOP; END IF; x := CASE WHEN a THEN 1 END; END;";
+        assert_eq!(split(&*format!("{anonymous} SELECT 1 FROM dual;").leak()), vec![anonymous, "SELECT 1 FROM dual"]);
+        let declared = "DECLARE PROCEDURE p IS BEGIN NULL; END; n NUMBER; BEGIN p; END;";
+        assert_eq!(split(&*format!("{declared}\nDROP TABLE t").leak()), vec![declared, "DROP TABLE t"]);
+        let package = "CREATE OR REPLACE PACKAGE BODY k AS\nPROCEDURE a IS BEGIN NULL; END a;\nBEGIN\nNULL;\nEND k;";
+        assert_eq!(
+            split(&*format!("{package}\n/\nSELECT 4 / 2 FROM dual\n/\n/\n").leak()),
+            vec![package, "SELECT 4 / 2 FROM dual"]
+        );
+        let trigger = "CREATE TRIGGER t FOR INSERT ON x COMPOUND TRIGGER\nBEFORE STATEMENT IS BEGIN NULL; END BEFORE \
+                       STATEMENT;\nAFTER STATEMENT IS BEGIN NULL; END AFTER STATEMENT;\nEND t;";
+        assert_eq!(split(&*format!("{trigger}\n CREATE TABLE a (b NUMBER);").leak())[0], trigger);
+        assert_eq!(split("ALTER PROCEDURE p COMPILE; SELECT q'[a;'b]' FROM dual").len(), 2);
+        assert_eq!(split("CREATE TYPE t AS OBJECT (a NUMBER, MEMBER FUNCTION f RETURN NUMBER);\nSELECT 1").len(), 2);
+        assert_eq!(script("BEGIN DELETE FROM t; END;", DbKind::Oracle)[0].warning, None);
     }
 
     #[test]

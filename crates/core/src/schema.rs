@@ -9,14 +9,17 @@ pub enum ObjectKind {
     Trigger,
     Procedure,
     Function,
+    /// Procedures and functions in one (Oracle).
+    Package,
 }
 
 impl ObjectKind {
-    pub const ALL: [ObjectKind; 6] = [
+    pub const ALL: [ObjectKind; 7] = [
         ObjectKind::Table,
         ObjectKind::View,
         ObjectKind::Procedure,
         ObjectKind::Function,
+        ObjectKind::Package,
         ObjectKind::Index,
         ObjectKind::Trigger,
     ];
@@ -30,6 +33,7 @@ impl ObjectKind {
             ObjectKind::Trigger => "trigger",
             ObjectKind::Procedure => "procedure",
             ObjectKind::Function => "function",
+            ObjectKind::Package => "package",
         }
     }
 
@@ -41,7 +45,13 @@ impl ObjectKind {
             ObjectKind::Trigger => "Triggers",
             ObjectKind::Procedure => "Procedures",
             ObjectKind::Function => "Functions",
+            ObjectKind::Package => "Packages",
         }
+    }
+
+    /// Has a text that is opened in a query.
+    pub fn is_code(self) -> bool {
+        matches!(self, ObjectKind::Procedure | ObjectKind::Function | ObjectKind::Package)
     }
 
     pub fn has_rows(self) -> bool {
@@ -60,7 +70,8 @@ pub struct ObjectInfo {
     pub parent: String,
     /// An index that belongs to a key or UNIQUE and cannot be dropped alone.
     pub automatic: bool,
-    /// What kind of index it is, such as "unique".
+    /// What kind of index it is, such as "unique"; or that a view is
+    /// "materialized".
     pub detail: String,
 }
 
@@ -175,7 +186,7 @@ pub struct ForeignKey {
 pub enum Identity {
     /// These columns, by index.
     Key(Vec<usize>),
-    /// A hidden row number under this name.
+    /// A hidden row number or address under this name.
     RowId(String),
     /// Nothing, so rows cannot be edited; says why.
     None(String),

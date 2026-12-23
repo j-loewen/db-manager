@@ -1,4 +1,5 @@
-//! Connection strings: `Server=…;Database=…`, URLs, JDBC, or a file's path.
+//! Connection strings: `Server=…;Database=…`, URLs, JDBC, what Oracle's
+//! tools write, or a file's path.
 
 use crate::{Connection, DbKind};
 use std::path::PathBuf;
@@ -28,6 +29,19 @@ pub fn parse(text: &str, kind: DbKind) -> Result<Parsed, String> {
         file_url(&mut p, rest)?;
         return Ok(p);
     }
+    if let Some(rest) =
+        ["oracle:thin:", "oracle:oci:"].iter().find_map(|s| lower.starts_with(s).then(|| &text[s.len()..]))
+    {
+        p.connection.kind = DbKind::Oracle;
+        login_at(&mut p, rest)?;
+        return Ok(p);
+    }
+    // user/password@host:1521/service, or a description in brackets.
+    let descriptor = lower.starts_with("(description");
+    if kind == DbKind::Oracle && !text.contains("://") && (descriptor || !text.contains('=') || text.contains("@(")) {
+        login_at(&mut p, text)?;
+        return Ok(p);
+    }
     if let Some((scheme, rest)) = text.split_once("://").filter(|(s, _)| s.bytes().all(|b| b.is_ascii_alphanumeric())) {
         p.connection.kind = match scheme.to_ascii_lowercase().as_str() {
             "sqlserver" | "mssql" => DbKind::SqlServer,
@@ -53,7 +67,68 @@ pub fn parse(text: &str, kind: DbKind) -> Result<Parsed, String> {
     for (key, value) in pairs {
         set(&mut p, &key, value)?;
     }
+    if p.connection.kind == DbKind::Oracle && !p.connection.server.is_empty() {
+        let address = std::mem::take(&mut p.connection.server);
+        let service = std::mem::take(&mut p.connection.database);
+        oracle_address(&mut p.connection, &address.replace(',', ":"))?;
+        if p.connection.database.is_empty() {
+            p.connection.database = service;
+        }
+    }
     Ok(p)
+}
+
+/// `user/password@address`, as in SQL*Plus and JDBC.
+fn login_at(p: &mut Parsed, text: &str) -> Result<(), String> {
+    // The password may hold an @, the address does not.
+    let (login, address) = text.rsplit_once('@').unwrap_or(("", text));
+    let (user, password) = login.split_once('/').unwrap_or((login, ""));
+    p.connection.user = user.to_string();
+    p.connection.password = password.trim_matches('"').to_string();
+    oracle_address(&mut p.connection, address)
+}
+
+/// `//host:1521/service`, `host:1521:SID` or `(DESCRIPTION=…)`.
+fn oracle_address(c: &mut Connection, text: &str) -> Result<(), String> {
+    let text = text.trim();
+    if text.starts_with('(') {
+        // ASCII, so the positions are the same in both.
+        let lower = text.to_ascii_lowercase();
+        let value = |name: &str| {
+            lower.match_indices(name).find_map(|(at, _)| {
+                let before = lower[..at].trim_end().ends_with('(');
+                let rest = text[at + name.len()..].trim_start().strip_prefix('=').filter(|_| before)?;
+                Some(rest.split(')').next()?.trim().to_string())
+            })
+        };
+        if value("protocol").is_some_and(|p| !p.eq_ignore_ascii_case("tcp")) {
+            return Err("Only connections over TCP are supported for Oracle.".into());
+        }
+        let host = value("host").ok_or("The description has no HOST.")?;
+        c.server = value("port").map_or(host.clone(), |port| format!("{host}:{port}"));
+        c.database = value("service_name").or_else(|| value("sid")).unwrap_or_default();
+        return Ok(());
+    }
+    let text = match text.split_once("://") {
+        Some((p, rest)) if p.eq_ignore_ascii_case("tcp") => rest,
+        Some((p, _)) => return Err(format!("Oracle connections over {p} are not supported.")),
+        None => text.trim_start_matches('/'),
+    };
+    let (address, service) = match text.split_once('/') {
+        Some(parts) => parts,
+        // host:port:SID
+        None => match text.match_indices(':').nth(1).filter(|_| !text.starts_with('[')) {
+            Some((at, _)) => (&text[..at], &text[at + 1..]),
+            None => (text, ""),
+        },
+    };
+    // "service:dedicated" and what may follow is not needed.
+    let service = service.split(['?', ':', '/']).next().unwrap_or_default();
+    (c.server, c.database) = (address.to_string(), service.to_string());
+    if c.server.is_empty() {
+        return Err("This is not a connection string. It looks like: user@host:1521/service".into());
+    }
+    Ok(())
 }
 
 /// Whether this names a file and not a server.
@@ -154,6 +229,7 @@ fn set(p: &mut Parsed, key: &str, value: String) -> Result<(), String> {
                 c.server = format!("{host}\\{value}");
             }
         }
+        "servicename" | "sid" if c.kind == DbKind::Oracle => c.database = value,
         "database" | "initialcatalog" | "dbname" | "databasename" if !file => c.database = value,
         "userid" | "uid" | "user" | "username" if !file => c.user = value,
         "password" | "pwd" if !file => c.password = value,
@@ -187,7 +263,8 @@ fn url(p: &mut Parsed, scheme: &str, rest: &str) -> Result<(), String> {
     let c = &mut p.connection;
     c.user = decode(user);
     c.password = decode(password);
-    c.server = with_comma(&decode(address));
+    let address = decode(address);
+    c.server = if c.kind == DbKind::Oracle { address } else { with_comma(&address) };
     let path = decode(path.trim_end_matches('/'));
     if scheme.eq_ignore_ascii_case("sqlserver") && !path.is_empty() {
         let (host, port) = c.server.split_once(',').unwrap_or((&c.server, ""));
@@ -257,6 +334,15 @@ pub fn write(c: &Connection) -> String {
         parts.push(("Data Source", c.path.display().to_string()));
         if c.read_only {
             parts.push(("Mode", "ReadOnly".into()));
+        }
+    } else if c.kind == DbKind::Oracle {
+        if c.server.is_empty() {
+            return String::new();
+        }
+        let service = if c.database.is_empty() { String::new() } else { format!("/{}", c.database) };
+        parts.push(("Data Source", format!("{}{service}", c.server)));
+        if !c.user.is_empty() {
+            parts.push(("User Id", c.user.clone()));
         }
     } else {
         if c.server.is_empty() {
@@ -366,5 +452,30 @@ mod tests {
         assert!(!write(&secret).contains("secret"));
         let c = Connection { path: "C:\\a;b\\x.db".into(), read_only: true, ..Default::default() };
         assert_eq!(ok(&write(&c), DbKind::SqlServer).connection, c);
+    }
+
+    #[test]
+    fn oracle() {
+        for text in [
+            "oracle://me:p%40w@box:1521/shop",
+            "jdbc:oracle:thin:me/p@w@//box:1521/shop",
+            "jdbc:oracle:thin:me/p@w@box:1521:shop",
+            "me/p@w@box:1521/shop",
+            "me/p@w@//box:1521/shop:dedicated",
+            "me/p@w@(DESCRIPTION=(ADDRESS=(PROTOCOL=TCP)(HOST = box)(PORT=1521))(CONNECT_DATA=(SERVICE_NAME=shop)))",
+            "Data Source=box:1521/shop;User Id=me;Password=p@w",
+            "Data Source=(DESCRIPTION=(ADDRESS=(PROTOCOL=TCP)(HOST=box)(PORT=1521))(CONNECT_DATA=(SID=shop)));\
+             User Id=me;Password=p@w",
+        ] {
+            let c = ok(text, DbKind::Oracle).connection;
+            assert_eq!((c.kind, &*c.server, &*c.database), (DbKind::Oracle, "box:1521", "shop"), "{text}");
+            assert_eq!((&*c.user, &*c.password), ("me", "p@w"), "{text}");
+            let again = ok(&write(&c), DbKind::Oracle).connection;
+            assert_eq!(again, Connection { password: String::new(), ..c });
+        }
+        assert_eq!(ok("jdbc:oracle:thin:@box:1521:x", DbKind::Sqlite).connection.kind, DbKind::Oracle);
+        assert_eq!(ok("box", DbKind::Oracle).connection.server, "box");
+        assert!(parse("tcps://box:2484/shop", DbKind::Oracle).is_err());
+        assert_eq!(ok("Server=x;Database=y", DbKind::SqlServer).connection.kind, DbKind::SqlServer);
     }
 }

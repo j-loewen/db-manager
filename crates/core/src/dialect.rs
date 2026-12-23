@@ -1,8 +1,8 @@
 use crate::value::{Value, hex, real};
 use serde::{Deserialize, Serialize};
 
-/// The database types DB Manager knows. SQLite and SQL Server have a driver;
-/// the others are here because the SQL tools already tell them apart.
+/// The database types DB Manager knows. SQLite, SQL Server and Oracle have a
+/// driver; the others are here because the SQL tools already tell them apart.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum DbKind {
     #[default]
@@ -72,6 +72,26 @@ impl DbKind {
         self != DbKind::Sqlite
     }
 
+    /// A login is for one database and not for a server with several.
+    pub fn one_database(self) -> bool {
+        matches!(self, DbKind::Sqlite | DbKind::Oracle)
+    }
+
+    /// A name typed into a dialog, as the database keeps it: Oracle has
+    /// ORDERS for orders, unless it stands in quotes.
+    pub fn stored_name(self, typed: &str) -> String {
+        let typed = typed.trim();
+        if self != DbKind::Oracle {
+            return typed.to_string();
+        }
+        if typed.len() > 2 && typed.starts_with('"') && typed.ends_with('"') {
+            return typed[1..typed.len() - 1].to_string();
+        }
+        let plain = typed.starts_with(char::is_alphabetic)
+            && typed.chars().all(|c| c.is_alphanumeric() || matches!(c, '_' | '$' | '#' | '.'));
+        if plain { typed.to_uppercase() } else { typed.to_string() }
+    }
+
     /// A table as [`crate::schema::full_name`] writes it, in quotes.
     pub fn quote_table(self, full: &str) -> String {
         if !self.is_server() {
@@ -99,6 +119,13 @@ impl DbKind {
         match value {
             Value::Null => "NULL".into(),
             Value::Int(i) => i.to_string(),
+            Value::Real(r) if self == DbKind::Oracle => match r {
+                r if r.is_nan() => "BINARY_DOUBLE_NAN".into(),
+                r if r.is_infinite() => {
+                    format!("{}BINARY_DOUBLE_INFINITY", if *r < 0.0 { "-" } else { "" })
+                }
+                r => format!("{}d", real(*r)),
+            },
             Value::Real(r) if r.is_infinite() => if *r > 0.0 { "9e999" } else { "-9e999" }.into(),
             Value::Real(r) if r.is_nan() => "NULL".into(),
             Value::Real(r) => real(*r),
@@ -116,6 +143,18 @@ impl DbKind {
             // SQL text ends at a NUL in SQLite.
             DbKind::Sqlite if s.contains('\0') => format!("CAST(X'{}' AS TEXT)", hex(s.as_bytes())),
             DbKind::SqlServer if !s.is_ascii() => format!("N{quoted}"),
+            // Text in SQL can have 4000 bytes at most.
+            DbKind::Oracle if s.len() > 4000 => {
+                let (mut parts, mut part) = (Vec::new(), String::new());
+                for c in s.chars() {
+                    if part.len() + c.len_utf8() > 4000 {
+                        parts.push(std::mem::take(&mut part));
+                    }
+                    part.push(c);
+                }
+                parts.push(part);
+                parts.iter().map(|p| format!("TO_CLOB('{}')", p.replace('\'', "''"))).collect::<Vec<_>>().join(" || ")
+            }
             DbKind::MySql => quoted.replace('\\', "\\\\"),
             _ => quoted,
         }
@@ -148,7 +187,29 @@ impl DbKind {
                 "uniqueidentifier",
                 "varbinary(max)",
             ],
+            DbKind::Oracle => &[
+                "NUMBER",
+                "NUMBER(10)",
+                "NUMBER(18,2)",
+                "VARCHAR2(100 CHAR)",
+                "NVARCHAR2(100)",
+                "CLOB",
+                "DATE",
+                "TIMESTAMP",
+                "BINARY_DOUBLE",
+                "RAW(16)",
+                "BLOB",
+            ],
             _ => &[],
+        }
+    }
+
+    /// The types a new table's columns begin with: a number and a text.
+    pub fn usual_types(self) -> (&'static str, &'static str) {
+        match self {
+            DbKind::Sqlite => ("INTEGER", "TEXT"),
+            DbKind::Oracle => ("NUMBER", "VARCHAR2(100 CHAR)"),
+            _ => ("int", "nvarchar(100)"),
         }
     }
 }
@@ -163,6 +224,13 @@ mod tests {
         assert_eq!(DbKind::Sqlite.quote("a]b"), "\"a]b\"");
         assert_eq!(DbKind::SqlServer.quote("a]b"), "[a]]b]");
         assert_eq!(DbKind::Sqlite.literal(&Value::text("it's")), "'it''s'");
+        assert_eq!(DbKind::Oracle.stored_name(" orders "), "ORDERS");
+        assert_eq!(DbKind::Oracle.stored_name("\"Orders\""), "Orders");
+        assert_eq!(DbKind::Oracle.stored_name("Order Lines"), "Order Lines");
+        assert_eq!(DbKind::Oracle.literal(&Value::Real(1e300)), "1.0e300d");
+        let long = DbKind::Oracle.literal(&Value::text("ä'".repeat(2000)));
+        assert_eq!(long.matches("TO_CLOB('").count(), 2);
+        assert_eq!(long.matches("''").count(), 2000);
         assert_eq!(DbKind::Sqlite.literal(&Value::Blob(vec![0, 171])), "X'00AB'");
     }
 }

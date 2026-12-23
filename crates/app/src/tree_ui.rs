@@ -287,7 +287,7 @@ pub fn activate(a: &mut App, index: i32) {
     let Some(node) = usize::try_from(index).ok().and_then(|i| a.nodes.get(i)).cloned() else { return };
     match node {
         Node::Object(c, o) if o.kind.has_rows() => table_ui::open(a, &c, &o.full_name()),
-        Node::Object(c, o) if matches!(o.kind, ObjectKind::Procedure | ObjectKind::Function) => {
+        Node::Object(c, o) if o.kind.is_code() => {
             open_definition(a, &c, &o);
         }
         Node::Object(c, o) => structure_ui::open_part(a, &c, &o.parent, o.kind, &o.name),

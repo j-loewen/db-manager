@@ -375,6 +375,35 @@ fn finished(a: &mut App, id: i32, conn: &str, sql: &str, start: Instant, r: dbm_
     }
 }
 
+/// COMMIT or ROLLBACK by button; the results stay.
+pub fn end_transaction(a: &mut App, keep: bool) {
+    let Some(id) = a.current().map(|t| t.id) else { return };
+    let Some(q) = editor(a).filter(|q| !q.running) else { return };
+    let Some(session) = q.session.clone() else { return };
+    q.running = true;
+    let sql = if keep { "COMMIT" } else { "ROLLBACK" };
+    let work = async move { session.run(sql.into(), 1).await };
+    a.spawn(work, move |a, r: dbm_drivers::Result<ScriptOutcome>| {
+        let Some(q) = a.query_tab(id) else { return };
+        q.running = false;
+        let error = match r {
+            Ok(r) => {
+                q.in_transaction = r.in_transaction;
+                r.outcomes.into_iter().find_map(|o| o.error)
+            }
+            Err(e) => Some(e),
+        };
+        match error {
+            Some(e) => a.notice(e.message, true),
+            None => a.notice(if keep { "Changes committed" } else { "Changes taken back" }, false),
+        }
+        if a.is_current(id) {
+            show(a, id);
+        }
+    });
+    show(a, id);
+}
+
 pub fn stop(a: &mut App) {
     if let Some(q) = editor(a).filter(|q| q.running)
         && let Some(s) = &q.session

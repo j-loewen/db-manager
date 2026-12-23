@@ -129,7 +129,7 @@ export component Sidebar inherits Rectangle {
         property <string> kind: TreeState.kind;
         property <bool> rows: kind == "table" || kind == "view";
         property <bool> can-write: !TreeState.read-only;
-        property <bool> routine: kind == "procedure" || kind == "function";
+        property <bool> routine: kind == "procedure" || kind == "function" || kind == "package";
         property <bool> base: kind == "database" || kind == "server";
         property <bool> conn: base || kind == "server-database";
         Menu {

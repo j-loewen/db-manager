@@ -79,6 +79,21 @@ fn quoted(s: &str, open: usize, close: char, doubled: bool) -> usize {
     s.len()
 }
 
+/// Oracle's `q'[it's]'`: ends at the closing sign before the quote.
+fn own_quotes(s: &str, open: usize) -> usize {
+    let Some(sign) = s[open..].chars().next() else { return s.len() };
+    let close = match sign {
+        '[' => ']',
+        '(' => ')',
+        '{' => '}',
+        '<' => '>',
+        c => c,
+    };
+    let from = open + sign.len_utf8();
+    let end = format!("{close}'");
+    s[from..].find(&end).map_or(s.len(), |i| from + i + end.len())
+}
+
 fn run(s: &str, from: usize, f: impl Fn(char) -> bool) -> usize {
     s[from..].find(|c| !f(c)).map_or(s.len(), |i| from + i)
 }
@@ -95,6 +110,10 @@ fn next(s: &str, kind: DbKind) -> (TokenKind, usize) {
         '/' if n == '*' => (BlockComment, block_comment(s, kind.nested_comments())),
         '\'' => (String, quoted(s, 1, '\'', true)),
         'N' | 'n' | 'X' | 'x' | 'B' | 'b' | 'E' | 'e' if n == '\'' => (String, quoted(s, 2, '\'', true)),
+        'Q' | 'q' if n == '\'' && kind == DbKind::Oracle => (String, own_quotes(s, 2)),
+        'N' | 'n' if kind == DbKind::Oracle && s[1..].starts_with(['q', 'Q']) && s[2..].starts_with('\'') => {
+            (String, own_quotes(s, 3))
+        }
         '"' => (Quoted, quoted(s, 1, '"', true)),
         '`' if kind.backticks() => (Quoted, quoted(s, 1, '`', true)),
         '[' if kind.brackets() => (Quoted, quoted(s, 1, ']', kind == DbKind::SqlServer)),

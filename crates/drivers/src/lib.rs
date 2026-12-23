@@ -3,6 +3,7 @@
 //! caller's thread.
 
 pub mod mssql;
+pub mod oracle;
 pub mod sqlite;
 
 use async_trait::async_trait;
@@ -133,7 +134,7 @@ pub trait Session: Send + Sync {
 
 /// Whether there is a driver for it.
 pub fn supported(kind: DbKind) -> bool {
-    matches!(kind, DbKind::Sqlite | DbKind::SqlServer)
+    matches!(kind, DbKind::Sqlite | DbKind::SqlServer | DbKind::Oracle)
 }
 
 /// Opens a connection.
@@ -141,6 +142,7 @@ pub async fn connect(connection: &Connection) -> Result<Arc<dyn Session>> {
     match connection.kind {
         DbKind::Sqlite => Ok(Arc::new(sqlite::SqliteSession::open(connection, false).await?)),
         DbKind::SqlServer => Ok(Arc::new(mssql::MssqlSession::open(connection).await?)),
+        DbKind::Oracle => Ok(Arc::new(oracle::OracleSession::open(connection).await?)),
         other => Err(DbError::new(format!("{} is not supported yet.", other.label()))),
     }
 }

@@ -182,6 +182,16 @@ impl Affinity {
         }
     }
 
+    /// By the type's name, without length: `number`, `varchar2`.
+    pub fn of_oracle_type(base: &str) -> Affinity {
+        match base {
+            "number" | "float" => Affinity::Decimal,
+            "binary_float" | "binary_double" => Affinity::Real,
+            "raw" | "blob" | "long raw" => Affinity::Binary,
+            _ => Affinity::Text,
+        }
+    }
+
     pub fn is_number(self) -> bool {
         matches!(self, Affinity::Integer | Affinity::Real | Affinity::Numeric | Affinity::Decimal)
     }

@@ -151,20 +151,20 @@ impl Default for FormatOptions {
 
 /// Formats the text, or says why it was left alone.
 pub fn format(sql: &str, kind: DbKind, options: &FormatOptions) -> Result<String, Unchanged> {
-    if kind != DbKind::SqlServer {
+    if !matches!(kind, DbKind::SqlServer | DbKind::Oracle) {
         return format_text(sql, kind, options);
     }
     by_batch(sql, kind, |text| {
         let code: Vec<Token> = tokenize(text, kind).into_iter().filter(Token::is_code).collect();
         if has_blocks(text, &code, kind) {
-            let why = "Procedures and SQL with IF, WHILE or BEGIN cannot be formatted yet, so it was left as it is.";
+            let why = "Procedures, triggers and blocks with BEGIN cannot be formatted yet, so it was left as it is.";
             return Err(Unchanged(why.into()));
         }
         format_text(text, kind, options)
     })
 }
 
-/// Rewrites each batch; the GO lines between them stay. A batch that cannot
+/// Rewrites each batch; the lines with GO or `/` between them stay. A batch that cannot
 /// be rewritten stays as it is, unless it is the only one.
 pub(super) fn by_batch(
     sql: &str,
@@ -1484,5 +1484,23 @@ LIMIT 10 OFFSET 5"
         ] {
             let _ = format(odd, DbKind::Sqlite, &FormatOptions::default());
         }
+    }
+
+    #[test]
+    fn oracle() {
+        let o = FormatOptions::default();
+        let f = |s: &str| format(s, DbKind::Oracle, &o).unwrap();
+        for word in ["sysdate", "systimestamp", "rownum", "rowid", "level", "user", "s.nextval"] {
+            let sql = f(&format!("select {word}, a.name from t a where a.id = :1"));
+            assert!(!sql.contains(&format!("\"{}\"", word.trim_start_matches("s.").to_uppercase())), "{sql}");
+        }
+        let out = f("select e.name from emp e where e.boss = 5 and hired > sysdate - 1\n/\nselect 1 from dual");
+        assert!(out.contains("\n/\n"), "{out}");
+        assert_eq!(f(&out), out);
+        assert!(format("begin null; end;", DbKind::Oracle, &o).is_err());
+        assert_eq!(
+            minimize("BEGIN\n\tx; -- y\nEND;\n/\nSELECT /*+ FULL(t) */ 1\nFROM t", DbKind::Oracle).unwrap(),
+            "BEGIN x; END;\n/\nSELECT /*+ FULL(t) */ 1 FROM t"
+        );
     }
 }

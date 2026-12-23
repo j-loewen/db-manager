@@ -192,8 +192,8 @@ fn entered(a: &App) -> Connection {
     if kind.is_server() {
         c.server = text(s.get_server());
         c.database = text(s.get_database());
-        c.trust_certificate = s.get_trust();
-        c.windows_login = s.get_login() == 1;
+        c.trust_certificate = kind != DbKind::Oracle && s.get_trust();
+        c.windows_login = kind != DbKind::Oracle && s.get_login() == 1;
         if !c.windows_login {
             c.user = text(s.get_user());
             c.password = s.get_password().into();
@@ -316,6 +316,7 @@ fn accept(a: &mut App) {
         () if !c.kind.is_server() && c.path.as_os_str().is_empty() => "Choose a file.",
         () if !c.kind.is_server() => "",
         () if c.server.is_empty() => "Enter the server's name or address.",
+        () if c.kind == DbKind::Oracle && c.database.is_empty() => "Enter the service name.",
         () if !c.windows_login && c.user.is_empty() => "Enter the user name.",
         () if c.needs_password() => "Enter the password.",
         () => "",

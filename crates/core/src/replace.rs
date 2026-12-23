@@ -80,8 +80,18 @@ fn code(sql: &str, db: DbKind) -> Vec<Token> {
 /// Whether both name the same; without a schema, `dbo` is meant.
 fn same(db: DbKind, written: &Name, schema: Option<&str>, name: &str) -> bool {
     let equal = |a: &str, b: &str| a.to_lowercase() == b.to_lowercase();
-    let default = if db == DbKind::SqlServer { "dbo" } else { "main" };
+    let default = match db {
+        DbKind::SqlServer => "dbo",
+        // The login's own schema, which is not known here.
+        DbKind::Oracle => "",
+        _ => "main",
+    };
     equal(&written.1, name) && equal(written.0.as_deref().unwrap_or(default), schema.unwrap_or("main"))
+}
+
+/// The right name, but in Oracle it would mean the login's own schema.
+fn bare(db: DbKind, written: &Name, name: &str) -> bool {
+    db == DbKind::Oracle && written.0.is_none() && written.1.to_lowercase() == name.to_lowercase()
 }
 
 /// Indexes with their own SQL, the one that holds the rows first: the
@@ -125,16 +135,23 @@ pub fn replace(
     let schema =
         if what == ObjectKind::Index && db == DbKind::SqlServer { Some("dbo") } else { table.schema.as_deref() };
     if !same(db, &head.name, schema, old) {
-        let shown = full_name(if what == ObjectKind::Index { None } else { table.schema.as_deref() }, old);
+        let alone = what == ObjectKind::Index && db != DbKind::Oracle;
+        let shown = full_name(if alone { None } else { table.schema.as_deref() }, old);
+        if bare(db, &head.name, old) {
+            return Err(format!("Write the schema too: {shown}."));
+        }
         return Err(format!("The name in the SQL must stay {shown}. Use a query to make another {word}."));
     }
     if let Some(on) = &head.on
         && !same(db, on, table.schema.as_deref(), &table.name)
     {
+        if bare(db, on, &table.name) {
+            return Err(format!("Write the schema too: ON {}.", table.full_name()));
+        }
         return Err(format!("The {word} must stay on {}. Use a query to make another one.", table.full_name()));
     }
     let drop = |kind, name: &str| {
-        let schema = if kind == ObjectKind::Index { None } else { table.schema.clone() };
+        let schema = if kind == ObjectKind::Index && db != DbKind::Oracle { None } else { table.schema.clone() };
         drop_object(
             db,
             &ObjectInfo { kind, schema, name: name.into(), parent: table.full_name(), ..Default::default() },
@@ -150,6 +167,14 @@ pub fn replace(
         // Without it, a view's other indexes go too.
         if table.kind == ObjectKind::View && index.kind.starts_with("clustered") {
             out.extend(index_sql(table.indexes.iter().filter(|i| i.name != old))?);
+        }
+        return Ok(out);
+    }
+    if db == DbKind::Oracle {
+        let mut out = vec![format!("{}CREATE OR REPLACE{}", &sql[..head.verb.start], &sql[head.verb.end..])];
+        if table.triggers.iter().any(|t| what == ObjectKind::Trigger && t.name == old && t.disabled) {
+            // It is enabled again otherwise.
+            out.push(format!("ALTER TRIGGER {} DISABLE", db.quote_table(&full_name(table.schema.as_deref(), old))));
         }
         return Ok(out);
     }
@@ -183,10 +208,13 @@ pub fn trigger_events(db: DbKind, sql: &str) -> String {
     for i in head.rest..code.len() {
         let here = |w: &str| is(sql, code.get(i), w);
         let execute = is(sql, code.get(i - 1), "EXECUTE") || is(sql, code.get(i - 1), "EXEC");
-        if here("BEGIN") || (here("AS") && !execute) {
+        if here("BEGIN") || (here("AS") && !execute) || (db == DbKind::Oracle && (here("DECLARE") || here("WHEN"))) {
             break;
         } else if here("AFTER") || (here("FOR") && db == DbKind::SqlServer) {
             when = "after";
+        } else if here("COMPOUND") {
+            when = "at several points of";
+            break;
         } else if here("INSTEAD") {
             when = "instead of";
         }

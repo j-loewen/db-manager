@@ -153,10 +153,12 @@ component QueryPage inherits Rectangle {
                 Rectangle { horizontal-stretch: 1; }
                 if QueryState.in-transaction: VerticalLayout {
                     alignment: center;
-                    Chip { text: "Open transaction: COMMIT or ROLLBACK"; fg: Theme.warning; icon: Icons.warning; show-icon: true; }
+                    Image { source: Icons.warning; width: 15px; height: 15px; colorize: Theme.warning; accessible-label: "Not committed yet"; }
                 }
+                if QueryState.in-transaction: ToolButton { icon: Icons.check; text: "Commit"; tooltip: "Keep what this tab has changed"; enabled: !QueryState.running; clicked => { QueryState.end-transaction(true); } }
+                if QueryState.in-transaction: ToolButton { icon: Icons.undo; text: "Rollback"; tooltip: "Take back what this tab has changed"; enabled: !QueryState.running; clicked => { QueryState.end-transaction(false); } }
                 ComboBox {
-                    width: 290px;
+                    width: QueryState.in-transaction ? 230px : 290px;
                     height: 28px;
                     model: QueryState.connections;
                     current-index: QueryState.connection;

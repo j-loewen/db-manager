@@ -396,7 +396,8 @@ impl Grid {
         let Some(t) = self.table_mut() else { return };
         t.edits.new_rows.push(values);
         let row = self.total() - 1;
-        let col = self.columns.iter().position(|c| !c.generated && !c.key).unwrap_or(0);
+        // Past a key that the database assigns.
+        let col = self.columns.iter().position(|c| !c.generated && !(c.key && c.default != "NULL")).unwrap_or(0);
         self.go(row, col, false);
         self.show_cursor();
     }
@@ -613,7 +614,7 @@ mod tests {
             key,
             affinity: Affinity::Integer,
             generated: false,
-            default: "NULL".into(),
+            default: if key { "automatic" } else { "NULL" }.into(),
         };
         let mut g = Grid::new(vec![col("id", true), col("a", false)], Source::Table(Box::new(t)));
         g.height = 250.0;
@@ -651,6 +652,10 @@ mod tests {
         g.delete_selected();
         g.add_row(NewRow::new());
         assert_eq!((g.total(), g.cursor, g.state(0)), (1, (0, 1), 3));
+        // A key that has to be typed comes first.
+        g.columns[0].default = "NULL".into();
+        g.add_row(NewRow::new());
+        assert_eq!(g.cursor, (1, 0));
     }
 
     #[test]

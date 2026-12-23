@@ -328,6 +328,7 @@ fn wire(ui: &MainWindow) {
     s.on_run(|| with(query_ui::run));
     s.on_stop(|| with(query_ui::stop));
     s.on_format(|| with(|a| editor_ui::rewrite(a, true)));
+    s.on_end_transaction(|keep| with(|a| query_ui::end_transaction(a, keep)));
     s.on_minimize(|| with(|a| editor_ui::rewrite(a, false)));
     s.on_history(|| with(|a| dialogs::queries(a, 0)));
     s.on_save(|| with(query_ui::save));

@@ -781,12 +781,19 @@ pub fn toggle_filters(a: &mut App) {
                     t.show_filters = false;
                 }
                 requery(a, id);
+                crate::tabs::focus(a);
             },
             |_| {},
         );
     } else {
         t.show_filters = !t.show_filters;
+        // The next letters belong into the filter, not into a cell.
+        let col = t.grid.as_ref().filter(|_| t.show_filters).map_or(-1, |g| g.cursor.1 as i32);
+        a.ui().global::<GridState>().set_focus_filter(col);
         refresh(a, id);
+        if col < 0 {
+            crate::tabs::focus(a);
+        }
     }
 }
 

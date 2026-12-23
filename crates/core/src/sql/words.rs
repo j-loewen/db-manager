@@ -257,8 +257,98 @@ const TYPES: &[&str] = &[
     "XML",
 ];
 
+/// What `V$RESERVED_WORDS` has: never a name without quotes.
+const ORACLE_RESERVED: &[&str] = &[
+    "ALL",
+    "ALTER",
+    "AND",
+    "ANY",
+    "AS",
+    "ASC",
+    "BETWEEN",
+    "BY",
+    "CHAR",
+    "CHECK",
+    "CLUSTER",
+    "COMPRESS",
+    "CONNECT",
+    "CREATE",
+    "DATE",
+    "DECIMAL",
+    "DEFAULT",
+    "DELETE",
+    "DESC",
+    "DISTINCT",
+    "DROP",
+    "ELSE",
+    "EXCEPT",
+    "EXCLUSIVE",
+    "EXISTS",
+    "FLOAT",
+    "FOR",
+    "FROM",
+    "GRANT",
+    "GROUP",
+    "HAVING",
+    "IDENTIFIED",
+    "IN",
+    "INDEX",
+    "INSERT",
+    "INTEGER",
+    "INTERSECT",
+    "INTO",
+    "IS",
+    "LIKE",
+    "LOCK",
+    "LONG",
+    "MINUS",
+    "MODE",
+    "NOCOMPRESS",
+    "NOT",
+    "NOWAIT",
+    "NULL",
+    "NUMBER",
+    "OF",
+    "ON",
+    "OPTION",
+    "OR",
+    "ORDER",
+    "PCTFREE",
+    "PRIOR",
+    "PUBLIC",
+    "RAW",
+    "RENAME",
+    "RESOURCE",
+    "REVOKE",
+    "SELECT",
+    "SET",
+    "SHARE",
+    "SIZE",
+    "SMALLINT",
+    "START",
+    "SYNONYM",
+    "TABLE",
+    "THEN",
+    "TO",
+    "TRIGGER",
+    "UNION",
+    "UNIQUE",
+    "UPDATE",
+    "VALUES",
+    "VARCHAR",
+    "VARCHAR2",
+    "VIEW",
+    "WHERE",
+    "WITH",
+];
+
 pub fn is_reserved_in(word: &str, kind: DbKind) -> bool {
-    is_reserved(word) || (kind == DbKind::SqlServer && TSQL_RESERVED.iter().any(|r| r.eq_ignore_ascii_case(word)))
+    let more = match kind {
+        DbKind::SqlServer => TSQL_RESERVED,
+        DbKind::Oracle => ORACLE_RESERVED,
+        _ => &[],
+    };
+    is_reserved(word) || more.iter().any(|r| r.eq_ignore_ascii_case(word))
 }
 
 pub fn is_reserved(word: &str) -> bool {
@@ -279,12 +369,13 @@ pub fn roles(sql: &str, code: &[Token], kind: DbKind) -> Vec<Role> {
     let mut out = vec![Role::Other; code.len()];
     for s in statements(sql, code, true, kind) {
         let r = s.range.clone();
-        statement_roles(sql, &code[r.clone()], s.verb, &mut out[r], kind == DbKind::SqlServer);
+        statement_roles(sql, &code[r.clone()], s.verb, &mut out[r], kind);
     }
     out
 }
 
-fn statement_roles(sql: &str, code: &[Token], verb: Verb, out: &mut [Role], tsql: bool) {
+fn statement_roles(sql: &str, code: &[Token], verb: Verb, out: &mut [Role], kind: DbKind) {
+    let tsql = kind == DbKind::SqlServer;
     let upper: Vec<String> = code
         .iter()
         .map(|t| match t.kind {
@@ -341,6 +432,12 @@ fn statement_roles(sql: &str, code: &[Token], verb: Verb, out: &mut [Role], tsql
         if header && w == "BEGIN" {
             header = false;
             out[i] = Role::Keyword;
+            continue;
+        }
+        if kind == DbKind::Oracle
+            && let Some(role) = oracle_role(prev, w, next)
+        {
+            out[i] = role;
             continue;
         }
         if prev == "." || next == "." {
@@ -425,7 +522,64 @@ fn statement_roles(sql: &str, code: &[Token], verb: Verb, out: &mut [Role], tsql
             }
             _ => Role::Name,
         };
+        if kind == DbKind::Oracle && out[i] == Role::Name && ORACLE_RESERVED.contains(&w) {
+            out[i] = Role::Keyword;
+        }
     }
+}
+
+/// Words that Oracle has beside the usual ones. In quotes they would be
+/// names, which do not exist.
+fn oracle_role(prev: &str, w: &str, next: &str) -> Option<Role> {
+    if matches!(w, "NEXTVAL" | "CURRVAL") && prev == "." {
+        return Some(Role::Function);
+    }
+    if prev == "." && w != "ROWID" || next == "." {
+        return None;
+    }
+    let value = matches!(
+        w,
+        "SYSDATE"
+            | "SYSTIMESTAMP"
+            | "LOCALTIMESTAMP"
+            | "SESSIONTIMEZONE"
+            | "DBTIMEZONE"
+            | "ROWNUM"
+            | "ROWID"
+            | "LEVEL"
+            | "USER"
+            | "UID"
+            | "ORA_ROWSCN"
+            | "CONNECT_BY_ISLEAF"
+            | "CONNECT_BY_ISCYCLE"
+            | "COLUMN_VALUE"
+            | "OBJECT_VALUE"
+    );
+    if value && prev != "AS" {
+        return Some(Role::Function);
+    }
+    let unit = |w: &str| matches!(w, "YEAR" | "MONTH" | "DAY" | "HOUR" | "MINUTE" | "SECOND");
+    let word = match (prev, w, next) {
+        (_, "CONNECT", "BY") | (_, "START", "WITH") | (_, "SIBLINGS", "BY") => true,
+        (_, "OFFSET", "#" | "?" | "(") => true,
+        (_, "PRIOR" | "NOCYCLE" | "CONNECT_BY_ROOT" | "MINUS", _) => true,
+        (_, "PIVOT" | "UNPIVOT" | "KEEP", "(") | ("PIVOT", "XML", _) | (_, "WITHIN", "GROUP") => true,
+        ("UPDATE" | ")" | "OF", "NOWAIT" | "WAIT", _) | (_, "SKIP", "LOCKED") | ("SKIP", "LOCKED", _) => true,
+        (_, "DATE" | "TIMESTAMP" | "INTERVAL", "'") => true,
+        ("'", w, _) | ("TO", w, _) if unit(w) => true,
+        ("(", w, "FROM") if unit(w) || w.starts_with("TIMEZONE_") => true,
+        ("(", "BOTH" | "LEADING" | "TRAILING", _) => true,
+        (_, "AT", "TIME" | "LOCAL") | ("AT", "TIME" | "LOCAL", _) | ("TIME", "ZONE", _) => true,
+        (_, "GROUPING", "SETS") | ("GROUPING", "SETS", _) | ("CROSS" | "OUTER", "APPLY", _) => true,
+        (_, "LATERAL", "(") | ("WITH", "TIES", _) | ("WHEN" | "NOT", "MATCHED", _) => true,
+        ("UNPIVOT", "INCLUDE" | "EXCLUDE", "NULLS") | ("INCLUDE" | "EXCLUDE", "NULLS", _) => true,
+        ("WITH" | "LOCAL", "TIME", "ZONE") | ("WITH", "LOCAL", "TIME") => true,
+        ("DENSE_RANK", "FIRST" | "LAST", _) | (_, "NULLS", "FIRST" | "LAST") | ("NULLS", "FIRST" | "LAST", _) => true,
+        (_, "DENSE_RANK", "FIRST" | "LAST") => true,
+        ("LOG", "ERRORS", _) | (_, "LOG", "ERRORS") => true,
+        _ => false,
+    };
+    word.then_some(Role::Keyword)
 }
 
 /// `x (a, b) AS (`: whether the bracket at `open` holds a CTE's columns.

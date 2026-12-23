@@ -22,6 +22,8 @@ fn default(kind: DbKind, text: &str) -> String {
     let word = t.to_uppercase();
     let sql = t.parse::<f64>().is_ok_and(f64::is_finite)
         || matches!(word.as_str(), "NULL" | "TRUE" | "FALSE" | "CURRENT_TIMESTAMP" | "CURRENT_DATE" | "CURRENT_TIME")
+        || (kind == DbKind::Oracle
+            && (matches!(word.as_str(), "SYSDATE" | "SYSTIMESTAMP" | "USER") || word.ends_with(".NEXTVAL")))
         || (t.len() > 1 && t.starts_with('\'') && t.ends_with('\''))
         || (t.starts_with('(') && t.ends_with(')'))
         // GETDATE() and the like.
@@ -31,9 +33,20 @@ fn default(kind: DbKind, text: &str) -> String {
     if sql { t.to_string() } else { kind.literal(&crate::Value::text(t)) }
 }
 
+/// A name as it was typed, in quotes.
+fn new_name(kind: DbKind, typed: &str) -> String {
+    kind.quote(&kind.stored_name(typed))
+}
+
 fn column(kind: DbKind, c: &NewColumn, key_here: bool) -> String {
-    let mut s = kind.quote(c.name.trim());
-    for part in [c.type_name.trim(), if key_here { "PRIMARY KEY" } else { "" }] {
+    let mut s = new_name(kind, &c.name);
+    let preset = match c.default.trim() {
+        "" => String::new(),
+        text => format!("DEFAULT {}", default(kind, text)),
+    };
+    // Oracle wants the default before everything else.
+    let (first, last) = if kind == DbKind::Oracle { (preset, String::new()) } else { (String::new(), preset) };
+    for part in [c.type_name.trim(), &first, if key_here { "PRIMARY KEY" } else { "" }] {
         if !part.is_empty() {
             s.push(' ');
             s.push_str(part);
@@ -45,8 +58,8 @@ fn column(kind: DbKind, c: &NewColumn, key_here: bool) -> String {
     if c.unique && !key_here {
         s.push_str(" UNIQUE");
     }
-    if !c.default.trim().is_empty() {
-        s.push_str(&format!(" DEFAULT {}", default(kind, &c.default)));
+    if !last.is_empty() {
+        s.push_str(&format!(" {last}"));
     }
     s
 }
@@ -75,10 +88,10 @@ pub fn create_table(kind: DbKind, name: &str, columns: &[NewColumn]) -> Result<S
     let keys: Vec<&NewColumn> = columns.iter().filter(|c| c.key).collect();
     let mut lines: Vec<String> = columns.iter().map(|c| column(kind, c, c.key && keys.len() == 1)).collect();
     if keys.len() > 1 {
-        let names: Vec<String> = keys.iter().map(|c| kind.quote(c.name.trim())).collect();
+        let names: Vec<String> = keys.iter().map(|c| new_name(kind, &c.name)).collect();
         lines.push(format!("PRIMARY KEY ({})", names.join(", ")));
     }
-    Ok(format!("CREATE TABLE {} (\n\t{}\n)", kind.quote_table(name.trim()), lines.join(",\n\t")))
+    Ok(format!("CREATE TABLE {} (\n\t{}\n)", kind.quote_table(&kind.stored_name(name)), lines.join(",\n\t")))
 }
 
 pub fn add_column(kind: DbKind, table: &str, c: &NewColumn) -> Result<String, String> {
@@ -92,7 +105,7 @@ pub fn add_column(kind: DbKind, table: &str, c: &NewColumn) -> Result<String, St
             return Err("A column that must not be NULL needs a default for the existing rows.".into());
         }
     }
-    if kind == DbKind::SqlServer {
+    if matches!(kind, DbKind::SqlServer | DbKind::Oracle) {
         let sql = column(kind, c, c.key);
         return Ok(format!("ALTER TABLE {} ADD {sql}", kind.quote_table(table)));
     }
@@ -113,12 +126,7 @@ pub fn rename_column(kind: DbKind, table: &str, from: &str, to: &str) -> Result<
         let old = format!("{}.{}", kind.quote_table(table), kind.quote(from));
         return Ok(sp_rename(kind, &old, to, ", 'COLUMN'"));
     }
-    Ok(format!(
-        "ALTER TABLE {} RENAME COLUMN {} TO {}",
-        kind.quote_table(table),
-        kind.quote(from),
-        kind.quote(to.trim())
-    ))
+    Ok(format!("ALTER TABLE {} RENAME COLUMN {} TO {}", kind.quote_table(table), kind.quote(from), new_name(kind, to)))
 }
 
 /// `constraint` holds the column's default and has to go first.
@@ -141,7 +149,7 @@ pub fn rename_table(kind: DbKind, from: &str, to: &str) -> Result<String, String
     if kind == DbKind::SqlServer {
         return Ok(sp_rename(kind, &kind.quote_table(from), to, ""));
     }
-    Ok(format!("ALTER TABLE {} RENAME TO {}", kind.quote(from), kind.quote(to.trim())))
+    Ok(format!("ALTER TABLE {} RENAME TO {}", kind.quote_table(from), new_name(kind, to)))
 }
 
 pub fn drop_object(kind: DbKind, o: &ObjectInfo) -> String {
@@ -149,6 +157,9 @@ pub fn drop_object(kind: DbKind, o: &ObjectInfo) -> String {
     match o.kind {
         ObjectKind::Index if kind == DbKind::SqlServer => {
             format!("DROP INDEX {} ON {}", kind.quote(&o.name), kind.quote_table(&o.parent))
+        }
+        ObjectKind::View if o.detail == "materialized" => {
+            format!("DROP MATERIALIZED VIEW {}", kind.quote_table(&o.full_name()))
         }
         _ => format!("DROP {what} {}", kind.quote_table(&o.full_name())),
     }
@@ -162,10 +173,13 @@ pub fn create_index(kind: DbKind, name: &str, table: &str, columns: &[String], u
         return Err("Choose at least one column.".into());
     }
     let cols: Vec<String> = columns.iter().map(|c| kind.quote(c)).collect();
+    // In Oracle it would else belong to the login and not to the table's owner.
+    let owner = crate::schema::split_name(table).0.filter(|_| kind == DbKind::Oracle);
+    let owner = owner.map(|o| kind.quote(&o) + ".").unwrap_or_default();
     Ok(format!(
-        "CREATE {}INDEX {} ON {} ({})",
+        "CREATE {}INDEX {owner}{} ON {} ({})",
         if unique { "UNIQUE " } else { "" },
-        kind.quote(name.trim()),
+        new_name(kind, name),
         kind.quote_table(table),
         cols.join(", ")
     ))
@@ -229,6 +243,29 @@ mod tests {
         assert_eq!(
             drop_column(k, "dbo.t", "a", Some("DF_1")),
             "ALTER TABLE [dbo].[t] DROP CONSTRAINT [DF_1], COLUMN [a]"
+        );
+    }
+
+    #[test]
+    fn oracle() {
+        let kind = DbKind::Oracle;
+        let c = NewColumn {
+            name: "made".into(),
+            type_name: "DATE".into(),
+            not_null: true,
+            default: "sysdate".into(),
+            ..Default::default()
+        };
+        let sql = create_table(kind, "log", std::slice::from_ref(&c)).unwrap();
+        assert_eq!(sql, "CREATE TABLE \"LOG\" (\n\t\"MADE\" DATE DEFAULT sysdate NOT NULL\n)");
+        assert_eq!(
+            add_column(kind, "S.LOG", &c).unwrap(),
+            "ALTER TABLE \"S\".\"LOG\" ADD \"MADE\" DATE DEFAULT sysdate NOT NULL"
+        );
+        assert_eq!(rename_table(kind, "S.LOG", "log2").unwrap(), "ALTER TABLE \"S\".\"LOG\" RENAME TO \"LOG2\"");
+        assert_eq!(
+            create_index(kind, "i", "S.LOG", &["MADE".into()], false).unwrap(),
+            "CREATE INDEX \"S\".\"I\" ON \"S\".\"LOG\" (\"MADE\")"
         );
     }
 }

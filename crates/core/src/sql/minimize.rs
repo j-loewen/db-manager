@@ -11,7 +11,7 @@ pub(super) fn is_hint(comment: &str) -> bool {
 /// The text on one line with normal spaces, without comments.
 pub fn minimize(sql: &str, kind: DbKind) -> Result<String, Unchanged> {
     match kind {
-        DbKind::SqlServer => by_batch(sql, kind, |text| one_line(text, kind)),
+        DbKind::SqlServer | DbKind::Oracle => by_batch(sql, kind, |text| one_line(text, kind)),
         _ => one_line(sql, kind),
     }
 }

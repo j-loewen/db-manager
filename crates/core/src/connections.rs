@@ -12,9 +12,10 @@ pub struct Connection {
     /// The file, for SQLite.
     pub path: PathBuf,
     pub read_only: bool,
-    /// `host`, `host,port` or `host\instance`, for servers.
+    /// `host`, `host,port` or `host\instance`, for servers; `host:port` for
+    /// Oracle.
     pub server: String,
-    /// Empty: all databases of the server.
+    /// Empty: all databases of the server. The service, for Oracle.
     pub database: String,
     /// Signs in as the Windows user.
     pub windows_login: bool,
@@ -34,7 +35,7 @@ pub struct Connection {
 impl Connection {
     /// A server as a whole, whose databases are to be chosen from.
     pub fn is_whole_server(&self) -> bool {
-        self.kind.is_server() && self.database.is_empty()
+        !self.kind.one_database() && self.database.is_empty()
     }
 
     /// Tells databases apart in the history and the saved tabs, also after a

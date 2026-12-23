@@ -1,8 +1,8 @@
 # DB Manager
 
 A fast, simple desktop app to browse, query and edit databases. Written in
-Rust with [Slint](https://slint.dev). Runs on Windows; SQLite and SQL Server
-are supported now. Oracle, PostgreSQL and MySQL are planned, in that order.
+Rust with [Slint](https://slint.dev). Runs on Windows; SQLite, SQL Server
+and Oracle are supported now. PostgreSQL and MySQL are planned, in that order.
 
 ## What it does
 
@@ -10,12 +10,14 @@ are supported now. Oracle, PostgreSQL and MySQL are planned, in that order.
   line. Tables open at once, whatever their size. Click a header to sort.
 - **Connect** (Ctrl+O): one dialog for files and servers. Favourites and recent
   connections are on the left. On the right you enter a new one, or paste a
-  connection string (ADO.NET, ODBC, JDBC or a URL).
+  connection string (ADO.NET, ODBC, JDBC, a URL or `user/password@host:1521/service`).
   Every start begins with nothing open. Query tabs come back and wait until you
   connect to their database.
 - **SQL Server:** with a SQL Server login or your Windows user. The tree lists all
   databases of the server, or only one if you name it. Passwords are kept in
   Windows Credential Manager, never in a file.
+- **Oracle:** 12c or later, without any Oracle client software. Tables, views,
+  procedures, functions and packages of all schemas that the login may see.
 - **Indexes and triggers** are listed below their table in the tree.
   Each opens on a page of its own.
 - **SQL on every structure page:** the SQL is at the top. For views, indexes and
@@ -27,7 +29,8 @@ are supported now. Oracle, PostgreSQL and MySQL are planned, in that order.
   transaction, or nothing at all if a row was changed by someone else in the
   meantime. *Preview SQL* shows the statements first.
 - **Query:** several statements, one result each. Run the selection or
-  everything, stop it, and find it again in the history.
+  everything, stop it, and find it again in the history. While a tab has an open
+  transaction, it shows the buttons *Commit* and *Rollback*.
 - **Format and minimize SQL,** with your own style under Settings → SQL format.
 - **Structure:** create, rename and drop tables, columns and indexes. The SQL
   is always shown before it runs.
@@ -63,6 +66,17 @@ are supported now. Oracle, PostgreSQL and MySQL are planned, in that order.
   know. Turn on "Trust the server's certificate" for those only.
 - SQL Server: `GO` separates batches, as in Management Studio. After an error
   the next batches still run.
+- Oracle: changes made in a query tab count only after *Commit*, as in every Oracle
+  tool. *Save* in a table commits by itself. Changes of the structure cannot be
+  taken back.
+- Oracle: a line with only `/` ends a block or a procedure, as in SQL*Plus. What
+  `DBMS_OUTPUT` prints appears under Messages.
+- Oracle: an empty text is NULL; Oracle knows no difference.
+- Oracle: `SYS` signs in as SYSDBA; for others write `name as sysdba` as the user.
+- Oracle: connections are not encrypted (no TCPS and no wallets). Oracle's own driver for
+  Rust, which is used here, is still a beta version.
+- Oracle: in a query, times with a time zone are shown in UTC, and XMLTYPE columns need
+  `XMLSERIALIZE`. In tables both are shown as they are.
 - The formatter leaves procedures and SQL with `IF`, `WHILE` or `BEGIN` as
   they are, and says so.
 - The formatter leaves double-quoted names as they are, because SQLite may
@@ -87,6 +101,12 @@ The tests for SQL Server need a server and create the database
 
 ```
 DB_MANAGER_TEST_MSSQL='server|user|password'
+```
+
+The same for Oracle; the tests make their tables in the schema of the user:
+
+```
+DB_MANAGER_TEST_ORACLE='host:1521/service|user|password'
 ```
 
 | Crate | |

@@ -4,6 +4,11 @@ use crate::dialect::DbKind;
 use crate::value::{Value, hex};
 use std::io::{self, Write};
 
+/// How dates and numbers are written as text, for `ALTER SESSION`.
+pub const ORACLE_FORMATS: &str = "NLS_DATE_FORMAT = 'YYYY-MM-DD HH24:MI:SS' \
+     NLS_TIMESTAMP_FORMAT = 'YYYY-MM-DD HH24:MI:SS.FF' NLS_TIMESTAMP_TZ_FORMAT = 'YYYY-MM-DD HH24:MI:SS.FF TZH:TZM' \
+     NLS_NUMERIC_CHARACTERS = '.,'";
+
 /// Gets the rows of an export in order.
 pub trait RowSink: Send {
     fn columns(&mut self, names: &[String]) -> io::Result<()>;
@@ -114,6 +119,9 @@ impl<W: Write + Send> RowSink for Json<W> {
                 Value::Null => serde_json::Value::Null,
                 Value::Int(i) => (*i).into(),
                 Value::Real(r) => (*r).into(),
+                Value::Decimal(d) if d.len() < 16 && d.parse::<i64>().is_ok_and(|i| i.to_string() == *d) => {
+                    d.parse::<i64>().unwrap_or_default().into()
+                }
                 // As text: a JSON number would lose digits in most readers.
                 Value::Blob(b) => hex(b).into(),
                 v => v.to_text().into(),
@@ -139,6 +147,10 @@ struct Sql<W> {
 
 impl<W: Write + Send> RowSink for Sql<W> {
     fn columns(&mut self, names: &[String]) -> io::Result<()> {
+        if self.kind == DbKind::Oracle {
+            // Dates are written as text; this says how to read them.
+            writeln!(self.out, "ALTER SESSION SET {ORACLE_FORMATS};")?;
+        }
         self.columns = names.iter().map(|n| self.kind.quote(n)).collect::<Vec<_>>().join(", ");
         Ok(())
     }

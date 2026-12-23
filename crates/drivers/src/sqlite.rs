@@ -234,7 +234,7 @@ impl Session for SqliteSession {
             let first = usize::from(row_id);
             let rows = s.query_map(params(&statement.params), |r| {
                 Ok(Row {
-                    row_id: if row_id { r.get(0)? } else { None },
+                    row_id: if row_id { r.get::<_, Option<i64>>(0)?.map(Value::Int) } else { None },
                     values: (0..columns)
                         .map(|i| r.get_ref(first + i).map(|v| value(v, false)))
                         .collect::<Result2<_>>()?,

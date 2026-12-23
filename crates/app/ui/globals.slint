@@ -48,7 +48,7 @@ export global Icons {
     public pure function named(name: string) -> image {
         if (name == "database") { return database; }
         else if (name == "server") { return server; }
-        else if (name == "procedure" || name == "function") { return procedure; }
+        else if (name == "procedure" || name == "function" || name == "package") { return procedure; }
         else if (name == "table") { return table; }
         else if (name == "view") { return view; }
         else if (name == "index") { return index; }
@@ -232,6 +232,8 @@ export global GridState {
     in property <length> scroll-x;
     in property <length> content-width;
     in property <bool> filters;
+    // The column whose filter takes the keyboard as soon as it is there.
+    in-out property <int> focus-filter: -1;
     in property <bool> sortable;
     in property <string> message;
     in property <bool> message-error;
@@ -336,6 +338,8 @@ export global QueryState {
     in-out property <float> split: 0.45;
     callback run();
     callback stop();
+    /// true: COMMIT, false: ROLLBACK
+    callback end-transaction(bool);
     callback format();
     callback minimize();
     callback history();
