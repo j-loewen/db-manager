@@ -5,7 +5,7 @@ use async_trait::async_trait;
 use dbm_core::edits::{Origin, Row};
 use dbm_core::export::RowSink;
 use dbm_core::query::{Statement, TableQuery};
-use dbm_core::schema::{ColumnInfo, ForeignKey, Identity, IndexInfo, ObjectInfo, ObjectKind, TableInfo};
+use dbm_core::schema::{ColumnInfo, ForeignKey, Identity, IndexInfo, ObjectInfo, ObjectKind, TableInfo, TriggerInfo};
 use dbm_core::sql::split::script;
 use dbm_core::value::{Affinity, BIG};
 use dbm_core::{DbKind, Value};
@@ -459,16 +459,21 @@ fn describe(db: &Connection, name: &str) -> Result<TableInfo> {
     let mut rows = list.query([&name]).map_err(error)?;
     while let Some(r) = rows.next().map_err(error)? {
         let index: String = r.get(0).map_err(error)?;
-        let columns = db
-            .prepare("SELECT coalesce(name, '(expression)') FROM pragma_index_info(?1) ORDER BY seqno")
-            .and_then(|mut s| s.query_map([&index], |r| r.get(0))?.collect())
+        let columns: Vec<(String, bool)> = db
+            .prepare("SELECT coalesce(name, '(expression)'), \"desc\" FROM pragma_index_xinfo(?1) WHERE key = 1 ORDER BY seqno")
+            .and_then(|mut s| s.query_map([&index], |r| Ok((r.get(0)?, r.get(1)?)))?.collect())
             .map_err(error)?;
+        let (columns, descending) = columns.into_iter().unzip();
+        let automatic = r.get::<_, String>(2).map_err(error)? != "c";
         indexes.push(IndexInfo {
             unique: r.get(1).map_err(error)?,
-            automatic: r.get::<_, String>(2).map_err(error)? != "c",
+            automatic,
+            exact: !automatic,
             sql: r.get(3).map_err(error)?,
             name: index,
             columns,
+            descending,
+            ..Default::default()
         });
     }
     let mut foreign_keys: Vec<(i64, ForeignKey)> = Vec::new();
@@ -497,7 +502,7 @@ fn describe(db: &Connection, name: &str) -> Result<TableInfo> {
     }
     let triggers = db
         .prepare("SELECT name, coalesce(sql, '') FROM sqlite_master WHERE type = 'trigger' AND tbl_name = ?1 COLLATE NOCASE ORDER BY name")
-        .and_then(|mut s| s.query_map([&name], |r| Ok((r.get(0)?, r.get(1)?)))?.collect())
+        .and_then(|mut s| s.query_map([&name], |r| Ok(TriggerInfo { name: r.get(0)?, sql: r.get(1)?, disabled: false }))?.collect())
         .map_err(error)?;
     Ok(TableInfo {
         kind,
@@ -785,6 +790,16 @@ mod tests {
         assert!(db.table("p").await.table.indexes[0].automatic);
         assert!(db.table("v").await.table.editable().is_err());
         assert_eq!(db.s().referenced_by("P").await.unwrap(), vec!["c"]);
+
+        // A view keeps its triggers, and one that does not work is not saved.
+        db.exec("CREATE TRIGGER vt INSTEAD OF DELETE ON v BEGIN SELECT 1; END").await;
+        let v = db.table("v").await.table;
+        let new = |sql: &str| dbm_core::replace::replace(DbKind::Sqlite, &v, None, sql).unwrap();
+        db.s().change_structure(new("CREATE VIEW v AS SELECT id FROM c")).await.unwrap();
+        let now = db.table("v").await.table;
+        assert_eq!((now.columns.len(), &now.triggers), (1, &v.triggers));
+        assert!(db.s().change_structure(new("CREATE VIEW v AS SELECT nothing FROM c")).await.is_err());
+        assert_eq!(db.table("v").await.table, now);
 
         // All or nothing, and dropping a table leaves other tables' rows alone.
         assert!(db.s().change_structure(vec!["DROP TABLE p".into(), "nonsense".into()]).await.is_err());

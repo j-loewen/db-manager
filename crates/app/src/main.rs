@@ -6,6 +6,7 @@ mod credential;
 mod dialogs;
 #[cfg(feature = "drive")]
 mod drive;
+mod editor_ui;
 mod export_ui;
 #[cfg(windows)]
 mod frame;
@@ -159,8 +160,8 @@ fn page_key(a: &mut App, c: char, lower: char, control: bool, shift: bool, alt: 
             '\n' if control => query_ui::run(a),
             's' if control => query_ui::save(a),
             'h' if control => dialogs::queries(a, 0),
-            'f' if shift && alt => query_ui::rewrite(a, true),
-            'm' if shift && alt => query_ui::rewrite(a, false),
+            'f' if shift && alt => editor_ui::rewrite(a, true),
+            'm' if shift && alt => editor_ui::rewrite(a, false),
             _ => return false,
         },
         Some(Page::Table(_)) => match lower {
@@ -169,7 +170,13 @@ fn page_key(a: &mut App, c: char, lower: char, control: bool, shift: bool, alt: 
             'f' if control => table_ui::toggle_filters(a),
             _ => return false,
         },
-        Some(Page::Structure(_)) if f5 => structure_ui::reload(a),
+        Some(Page::Structure(_)) => match lower {
+            _ if f5 => structure_ui::reload(a),
+            's' if control => structure_ui::save(a),
+            'f' if shift && alt => editor_ui::rewrite(a, true),
+            'm' if shift && alt => editor_ui::rewrite(a, false),
+            _ => return false,
+        },
         _ => return false,
     }
     true
@@ -180,7 +187,8 @@ fn may_close(a: &mut App) -> bool {
     table_ui::finish_edit(a);
     let changes: usize = a.tabs.iter().map(|t| if let Page::Table(t) = &t.page { t.changes() } else { 0 }).sum();
     let open = a.tabs.iter().any(|t| matches!(&t.page, Page::Query(q) if q.in_transaction));
-    if changes == 0 && !open {
+    let sql = a.tabs.iter().filter(|t| matches!(&t.page, Page::Structure(s) if s.dirty())).count();
+    if changes == 0 && sql == 0 && !open {
         return true;
     }
     let mut text = String::new();
@@ -189,6 +197,9 @@ fn may_close(a: &mut App) -> bool {
             "{} not saved. ",
             if changes == 1 { "1 changed row is".into() } else { format!("{changes} changed rows are") }
         ));
+    }
+    if sql > 0 {
+        text.push_str("Changed SQL of a view, index or trigger is not saved. ");
     }
     if open {
         text.push_str("A query tab has an open transaction, whose changes are taken back. ");
@@ -294,24 +305,24 @@ fn wire(ui: &MainWindow) {
     });
 
     let s = ui.global::<EditorState>();
-    s.on_resized(|c, l, w, h| with(|a| query_ui::resized(a, c, l, w, h)));
+    s.on_resized(|c, l, w, h| with(|a| editor_ui::resized(a, c, l, w, h)));
     s.on_scroll(|lines, columns| {
         with(|a| {
-            query_ui::scroll(a, |l, c| {
+            editor_ui::scroll(a, |l, c| {
                 (l.saturating_add_signed(lines as isize), c.saturating_add_signed(columns as isize))
             })
         })
     });
-    s.on_scroll_to(|l, c| with(|a| query_ui::scroll(a, |_, _| (l.max(0) as usize, c.max(0) as usize))));
-    s.on_pointer(|what, c, l, s| with(|a| query_ui::pointer(a, &what, c, l, s)));
-    s.on_key(|t, c, s, al| with(|a| query_ui::key(a, &t, c, s, al)));
-    s.on_action(|what| with(|a| query_ui::action(a, &what)));
+    s.on_scroll_to(|l, c| with(|a| editor_ui::scroll(a, |_, _| (l.max(0) as usize, c.max(0) as usize))));
+    s.on_pointer(|what, c, l, s| with(|a| editor_ui::pointer(a, &what, c, l, s)));
+    s.on_key(|t, c, s, al| with(|a| editor_ui::key(a, &t, c, s, al)));
+    s.on_action(|what| with(|a| editor_ui::action(a, &what)));
 
     let s = ui.global::<QueryState>();
     s.on_run(|| with(query_ui::run));
     s.on_stop(|| with(query_ui::stop));
-    s.on_format(|| with(|a| query_ui::rewrite(a, true)));
-    s.on_minimize(|| with(|a| query_ui::rewrite(a, false)));
+    s.on_format(|| with(|a| editor_ui::rewrite(a, true)));
+    s.on_minimize(|| with(|a| editor_ui::rewrite(a, false)));
     s.on_history(|| with(|a| dialogs::queries(a, 0)));
     s.on_save(|| with(query_ui::save));
     s.on_activate(|i| with(|a| query_ui::activate(a, i)));
@@ -329,6 +340,14 @@ fn wire(ui: &MainWindow) {
     s.on_drop_index(|i| with(|a| structure_ui::drop_index(a, i)));
     s.on_drop_trigger(|i| with(|a| structure_ui::drop_trigger(a, i)));
     s.on_copy_sql(|| with(structure_ui::copy_sql));
+    s.on_save(|| with(structure_ui::save));
+    s.on_discard(|| with(structure_ui::discard));
+    s.on_format(|| with(|a| editor_ui::rewrite(a, true)));
+    s.on_toggle_visual(|| with(structure_ui::toggle_visual));
+    s.on_open_table(|| with(structure_ui::open_table));
+    s.on_drop_this(|| with(structure_ui::drop_this));
+    s.on_open_index(|i| with(|a| structure_ui::open_index(a, i)));
+    s.on_open_trigger(|i| with(|a| structure_ui::open_trigger(a, i)));
 
     let s = ui.global::<DialogState>();
     s.on_accept(|| with(dialogs::accept));

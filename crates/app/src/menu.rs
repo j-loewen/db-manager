@@ -85,7 +85,7 @@ pub fn key(a: &mut App, text: &str) {
 
 pub fn action(a: &mut App, what: &str) {
     open(a, -1);
-    let on_query = matches!(a.current().map(|t| &t.page), Some(Page::Query(_)));
+    let on_text = matches!(a.current().map(|t| &t.page), Some(Page::Query(_) | Page::Structure(_)));
     match what {
         "new-query" => query_ui::new(a),
         "open-file" => tree_ui::open_file(a),
@@ -99,11 +99,11 @@ pub fn action(a: &mut App, what: &str) {
         }
         "settings" => a.ui().global::<AppState>().set_settings_open(true),
         "exit" => close_window(a),
-        "undo" | "redo" | "cut" | "copy" | "paste" if on_query => query_ui::action(a, what),
+        "undo" | "redo" | "cut" | "copy" | "paste" if on_text => editor_ui::action(a, what),
         "copy" => table_ui::action(a, "copy"),
         "paste" => table_ui::action(a, "paste"),
-        "format" => query_ui::rewrite(a, true),
-        "minimize" => query_ui::rewrite(a, false),
+        "format" => editor_ui::rewrite(a, true),
+        "minimize" => editor_ui::rewrite(a, false),
         "filter" => table_ui::toggle_filters(a),
         "reload" => match a.current().map(|t| &t.page) {
             Some(Page::Table(_)) => table_ui::reload(a),

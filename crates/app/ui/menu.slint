@@ -19,6 +19,8 @@ export global MenuState {
     property <bool> query: AppState.page == "query" && !AppState.settings-open;
     property <bool> rows: AppState.page == "rows" && !AppState.settings-open;
     property <bool> structure: AppState.page == "structure" && !AppState.settings-open;
+    /// Text that can be changed.
+    property <bool> text: query || (structure && !EditorState.locked);
     /// Left edge of the open menu.
     in-out property <length> x;
     out property <[MenuItems]> menus: [
@@ -33,13 +35,13 @@ export global MenuState {
             { text: "Exit", keys: "Alt+F4", action: "exit", line: true },
         ] },
         { title: "Edit", entries: [
-            { text: "Undo", keys: "Ctrl+Z", action: "undo", disabled: !query || !EditorState.can-undo },
-            { text: "Redo", keys: "Ctrl+Y", action: "redo", disabled: !query },
-            { text: "Cut", keys: "Ctrl+X", action: "cut", line: true, disabled: !query },
-            { text: "Copy", keys: "Ctrl+C", action: "copy", disabled: !query && !rows },
-            { text: "Paste", keys: "Ctrl+V", action: "paste", disabled: !query && !(rows && GridState.editable) },
-            { text: "Format SQL", keys: "Shift+Alt+F", action: "format", line: true, disabled: !query },
-            { text: "Minimize SQL", keys: "Shift+Alt+M", action: "minimize", disabled: !query },
+            { text: "Undo", keys: "Ctrl+Z", action: "undo", disabled: !(query || structure) || !EditorState.can-undo },
+            { text: "Redo", keys: "Ctrl+Y", action: "redo", disabled: !text },
+            { text: "Cut", keys: "Ctrl+X", action: "cut", line: true, disabled: !text },
+            { text: "Copy", keys: "Ctrl+C", action: "copy", disabled: !query && !structure && !rows },
+            { text: "Paste", keys: "Ctrl+V", action: "paste", disabled: !text && !(rows && GridState.editable) },
+            { text: "Format SQL", keys: "Shift+Alt+F", action: "format", line: true, disabled: !text },
+            { text: "Minimize SQL", keys: "Shift+Alt+M", action: "minimize", disabled: !text },
         ] },
         { title: "View", entries: [
             { text: "Filter columns", keys: "Ctrl+F", action: "filter", disabled: !rows, checked: rows && GridState.filters },

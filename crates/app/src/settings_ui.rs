@@ -90,6 +90,7 @@ pub fn changed(a: &mut App) {
         restore_tabs: s.get_restore_tabs(),
         editor_font_size: s.get_font_size() as f32,
         csv_semicolon: s.get_csv_semicolon(),
+        structure_visual: a.settings.structure_visual,
         format: FormatOptions {
             indent: Indent::from_index(s.get_indent()),
             clauses: Clause::from_index(s.get_clauses()),

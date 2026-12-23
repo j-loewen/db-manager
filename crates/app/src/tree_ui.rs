@@ -290,7 +290,7 @@ pub fn activate(a: &mut App, index: i32) {
         Node::Object(c, o) if matches!(o.kind, ObjectKind::Procedure | ObjectKind::Function) => {
             open_definition(a, &c, &o);
         }
-        Node::Object(c, o) => structure_ui::open(a, &c, &o.parent),
+        Node::Object(c, o) => structure_ui::open_part(a, &c, &o.parent, o.kind, &o.name),
         _ => toggle(a, index),
     }
 }
@@ -466,7 +466,7 @@ pub fn has_unsaved(a: &App, conn: &str) -> bool {
             && match &t.page {
                 Page::Table(t) => t.changes() > 0,
                 Page::Query(q) => q.in_transaction,
-                _ => false,
+                Page::Structure(s) => s.dirty(),
             }
     })
 }
@@ -497,6 +497,7 @@ pub fn action(a: &mut App, action: &str) {
             let full = o.full_name();
             structure_ui::open(a, &conn, if o.kind.has_rows() { &full } else { &o.parent });
         }
+        ("open-part", Node::Object(_, o)) => structure_ui::open_part(a, &conn, &o.parent, o.kind, &o.name),
         ("select", Node::Object(_, o)) => {
             let sql = format!("SELECT\n\t*\nFROM\n\t{}", a.kind(&conn).quote_table(&o.full_name()));
             query_ui::open(a, &conn, None, &sql);
@@ -575,7 +576,7 @@ pub fn after_change(a: &mut App, conn: &str) {
     let ids: Vec<i32> = a.tabs.iter().filter(|t| t.conn == conn).map(|t| t.id).collect();
     for id in ids {
         match a.tab(id).map(|t| &t.page) {
-            Some(Page::Structure(s)) if s.started => structure_ui::load(a, id),
+            Some(Page::Structure(s)) if s.started && !s.dirty() => structure_ui::load(a, id),
             Some(Page::Table(t)) if t.started && t.changes() == 0 => table_ui::load(a, id),
             _ => {}
         }

@@ -12,6 +12,10 @@ are supported now. Oracle, PostgreSQL and MySQL are planned, in that order.
   Windows user. The tree lists all databases of the server, or only one if you
   name it. Passwords are kept in Windows Credential Manager, never in a file.
 - **Indexes and triggers** are listed below their table in the tree.
+  Each opens on a page of its own.
+- **SQL on every structure page:** the SQL is at the top. For views, indexes and
+  triggers it can be edited and saved (Ctrl+S). The visual editor below it can be
+  switched on and off.
 - **Filter** (Ctrl+F): type below a column. Plain text finds what contains it;
   `=x`, `<>x`, `>5`, `<=5`, `null` and `not null` also work.
 - **Edit:** changes are collected and highlighted. **Save** writes them in one

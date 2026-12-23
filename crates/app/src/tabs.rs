@@ -2,6 +2,7 @@
 
 use crate::state::*;
 use crate::*;
+use dbm_core::schema::ObjectKind;
 use dbm_core::settings::{SavedTab, SavedWindow};
 use slint::{ModelRc, VecModel};
 
@@ -32,7 +33,7 @@ pub fn activate(a: &mut App, index: usize) {
 pub fn focus(a: &mut App) {
     let ui = a.ui();
     match a.current().map(|t| &t.page) {
-        Some(Page::Query(_)) => {
+        Some(Page::Query(_) | Page::Structure(_)) => {
             let e = ui.global::<EditorState>();
             e.set_focus_request(e.get_focus_request() + 1);
         }
@@ -86,11 +87,15 @@ pub fn bar(a: &App) {
                 Page::Table(t) if t.is_view => "view",
                 Page::Table(_) => "table",
                 Page::Query(_) => "query",
-                Page::Structure(_) => "structure",
+                Page::Structure(s) => s.part.as_ref().map_or("structure", |p| p.0.word()),
             }
             .into(),
             detail: tree_ui::label(a, &t.conn).into(),
-            dirty: matches!(&t.page, Page::Table(t) if t.changes() > 0),
+            dirty: match &t.page {
+                Page::Table(t) => t.changes() > 0,
+                Page::Structure(s) => s.dirty(),
+                Page::Query(_) => false,
+            },
         })
         .collect();
     let state = ui.global::<AppState>();
@@ -134,6 +139,13 @@ pub fn close(a: &mut App, index: usize) {
                 close_now(a, id)
             });
         }
+        Page::Structure(s) if s.dirty() => {
+            activate(a, index);
+            let text = "The changed SQL in this tab is not saved.";
+            dialogs::confirm(a, "Close without saving?", text, "", "Close without saving", true, move |a| {
+                close_now(a, id)
+            });
+        }
         _ => close_now(a, id),
     }
 }
@@ -142,9 +154,19 @@ fn saved(a: &App, tab: &Tab) -> Option<SavedTab> {
     let connection = a.connection(&tab.conn).key();
     Some(match &tab.page {
         Page::Table(t) => SavedTab::Rows { connection, table: t.name.clone() },
-        Page::Structure(s) => SavedTab::Structure { connection, table: s.name.clone() },
-        Page::Query(q) if q.editor.text().trim().is_empty() => return None,
-        Page::Query(q) => SavedTab::Query { connection, title: tab.title.clone(), sql: q.editor.text().to_string() },
+        Page::Structure(s) => match &s.part {
+            Some((kind, name)) => SavedTab::Part {
+                connection,
+                table: s.name.clone(),
+                trigger: *kind == ObjectKind::Trigger,
+                name: name.clone(),
+            },
+            None => SavedTab::Structure { connection, table: s.name.clone() },
+        },
+        Page::Query(q) if q.pane.editor.text().trim().is_empty() => return None,
+        Page::Query(q) => {
+            SavedTab::Query { connection, title: tab.title.clone(), sql: q.pane.editor.text().to_string() }
+        }
     })
 }
 
@@ -174,7 +196,7 @@ pub fn close_others(a: &mut App, index: usize) {
         .filter(|t| match &t.page {
             Page::Table(t) => t.changes() == 0,
             Page::Query(q) => !q.in_transaction && !q.running,
-            _ => true,
+            Page::Structure(s) => !s.dirty(),
         })
         .map(|t| t.id)
         .collect();
@@ -188,7 +210,11 @@ pub fn close_others(a: &mut App, index: usize) {
 
 /// Closes the tabs of a connection without asking.
 pub fn close_connection(a: &mut App, conn: &str) {
-    let ids: Vec<i32> = a.tabs.iter().filter(|t| belongs(&t.conn, conn)).map(|t| t.id).collect();
+    close_where(a, |t| belongs(&t.conn, conn));
+}
+
+pub fn close_where(a: &mut App, which: impl Fn(&Tab) -> bool) {
+    let ids: Vec<i32> = a.tabs.iter().filter(|t| which(t)).map(|t| t.id).collect();
     for id in ids {
         close_now(a, id);
     }
@@ -215,6 +241,12 @@ fn restore_tab(a: &mut App, tab: SavedTab) {
         SavedTab::Structure { connection, table } => {
             if let Some(c) = conn(&connection) {
                 structure_ui::open(a, &c, &table);
+            }
+        }
+        SavedTab::Part { connection, table, trigger, name } => {
+            if let Some(c) = conn(&connection) {
+                let kind = if trigger { ObjectKind::Trigger } else { ObjectKind::Index };
+                structure_ui::open_part(a, &c, &table, kind, &name);
             }
         }
         SavedTab::Query { connection, title, sql } => {

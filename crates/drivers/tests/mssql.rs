@@ -51,8 +51,10 @@ async fn session(schema: &str) -> Option<Arc<dyn Session>> {
             "DECLARE @s nvarchar(max) = N'';
              SELECT @s += 'ALTER TABLE ' + QUOTENAME('{schema}') + '.' + QUOTENAME(OBJECT_NAME(parent_object_id)) + ' DROP CONSTRAINT ' + QUOTENAME(name) + ';'
              FROM sys.foreign_keys WHERE schema_id = SCHEMA_ID('{schema}');
-             SELECT @s += 'DROP ' + CASE type WHEN 'V' THEN 'VIEW ' WHEN 'P' THEN 'PROCEDURE ' ELSE 'TABLE ' END + QUOTENAME('{schema}') + '.' + QUOTENAME(name) + ';'
-             FROM sys.objects WHERE schema_id = SCHEMA_ID('{schema}') AND type IN ('U', 'V', 'P');
+             SELECT @s += 'DROP VIEW ' + QUOTENAME('{schema}') + '.' + QUOTENAME(name) + ';'
+             FROM sys.objects WHERE schema_id = SCHEMA_ID('{schema}') AND type = 'V';
+             SELECT @s += 'DROP ' + CASE type WHEN 'P' THEN 'PROCEDURE ' ELSE 'TABLE ' END + QUOTENAME('{schema}') + '.' + QUOTENAME(name) + ';'
+             FROM sys.objects WHERE schema_id = SCHEMA_ID('{schema}') AND type IN ('U', 'P');
              EXEC (@s);
              IF SCHEMA_ID('{schema}') IS NULL EXEC ('CREATE SCHEMA {schema}');"
         ),
@@ -477,4 +479,53 @@ async fn affinities_match() {
     assert_eq!(t.columns[0].affinity, Affinity::Text);
     assert_eq!((t.columns[0].type_name.as_str(), t.columns[2].type_name.as_str()), ("nvarchar(20)", "time"));
     assert_eq!(t.identity, Identity::Key(vec![0]), "a unique index without NULL will do");
+}
+
+#[tokio::test]
+async fn views_triggers_and_indexes_can_be_replaced() {
+    use dbm_core::replace::replace;
+    let Some(s) = session("rp").await else { return };
+    ok(
+        &s,
+        "CREATE TABLE rp.t (a int NOT NULL PRIMARY KEY, b int NOT NULL, c nvarchar(20) NULL);
+         INSERT INTO rp.t VALUES (1, 2, 'x');
+         CREATE INDEX ix ON rp.t (b DESC) INCLUDE (c) WHERE b > 1
+            WITH (FILLFACTOR = 80, PAD_INDEX = ON, ALLOW_PAGE_LOCKS = OFF, DATA_COMPRESSION = PAGE, STATISTICS_NORECOMPUTE = ON);
+         CREATE NONCLUSTERED COLUMNSTORE INDEX cs ON rp.t (a, c);\nGO
+         CREATE TRIGGER rp.tr ON rp.t AFTER INSERT AS SELECT 1 AS x;\nGO
+         DISABLE TRIGGER rp.tr ON rp.t;\nGO
+         CREATE VIEW rp.v WITH SCHEMABINDING AS SELECT a, b FROM rp.t;\nGO
+         CREATE UNIQUE CLUSTERED INDEX vc ON rp.v (a);
+         CREATE INDEX va ON rp.v (b);",
+    )
+    .await;
+    let t = s.table("rp.t").await.unwrap();
+    let v = s.table("rp.v").await.unwrap();
+    let find = |t: &dbm_core::schema::TableInfo, n: &str| t.indexes.iter().find(|i| i.name == n).unwrap().clone();
+    let ix = find(&t, "ix");
+    assert_eq!((ix.exact, ix.descending.clone(), ix.included.clone()), (true, vec![true], vec!["c".to_string()]));
+    // Every index is the same after it was made again.
+    for (table, name) in [(&t, "ix"), (&t, "cs"), (&v, "vc"), (&v, "va")] {
+        let i = find(table, name);
+        let sql = replace(KIND, table, Some((ObjectKind::Index, name)), &i.sql).unwrap();
+        s.change_structure(sql).await.unwrap_or_else(|e| panic!("{e}\n{}", i.sql));
+        assert_eq!(&s.table(&table.full_name()).await.unwrap(), table, "{name}");
+    }
+    // A disabled trigger stays disabled.
+    let trigger = Some((ObjectKind::Trigger, "tr"));
+    let sql = replace(KIND, &t, trigger, "CREATE TRIGGER rp.tr ON rp.t AFTER DELETE AS SELECT 2 AS x").unwrap();
+    s.change_structure(sql).await.unwrap();
+    let now = &s.table("rp.t").await.unwrap().triggers[0];
+    assert!(now.disabled && now.sql.contains("AFTER DELETE"), "{now:?}");
+    // The view keeps its indexes.
+    let sql = v.sql.replace("a, b", "a, b, c");
+    s.change_structure(replace(KIND, &v, None, &sql).unwrap()).await.unwrap();
+    let now = s.table("rp.v").await.unwrap();
+    assert_eq!((now.columns.len(), &now.indexes), (3, &v.indexes));
+    // An error names its line and leaves everything as it was.
+    let bad = "CREATE VIEW rp.v WITH SCHEMABINDING AS\nSELECT a, b,\n  nothing FROM rp.t";
+    let sql = replace(KIND, &v, None, bad).unwrap();
+    let e = s.change_structure(sql.clone()).await.unwrap_err();
+    assert!(e.offset.is_some_and(|o| sql[0][..o].contains('\n')), "{e:?}");
+    assert_eq!(s.table("rp.v").await.unwrap(), now);
 }

@@ -21,6 +21,8 @@ pub struct Settings {
     pub restore_tabs: bool,
     pub editor_font_size: f32,
     pub csv_semicolon: bool,
+    /// The visual editor below the SQL of a table or view.
+    pub structure_visual: bool,
     pub format: FormatOptions,
 }
 
@@ -33,6 +35,7 @@ impl Default for Settings {
             restore_tabs: true,
             editor_font_size: 14.0,
             csv_semicolon: false,
+            structure_visual: true,
             format: FormatOptions::default(),
         }
     }
@@ -71,9 +74,26 @@ pub struct SavedWindow {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum SavedTab {
-    Rows { connection: String, table: String },
-    Structure { connection: String, table: String },
-    Query { connection: String, title: String, sql: String },
+    Rows {
+        connection: String,
+        table: String,
+    },
+    Structure {
+        connection: String,
+        table: String,
+    },
+    /// An index or a trigger (`trigger`) of a table.
+    Part {
+        connection: String,
+        table: String,
+        trigger: bool,
+        name: String,
+    },
+    Query {
+        connection: String,
+        title: String,
+        sql: String,
+    },
 }
 
 #[cfg(test)]

@@ -9,6 +9,7 @@ pub mod export;
 pub mod filter;
 pub mod paths;
 pub mod query;
+pub mod replace;
 pub mod schema;
 pub mod settings;
 pub mod sql;

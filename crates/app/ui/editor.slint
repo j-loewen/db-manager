@@ -132,17 +132,17 @@ export component SqlEditor inherits Rectangle {
         x: 0;
         y: 0;
         Menu {
-            MenuItem { title: "Run"; activated => { EditorState.action("run"); } }
-            MenuSeparator { }
-            MenuItem { title: "Cut"; enabled: EditorState.has-selection; activated => { EditorState.action("cut"); } }
+            if EditorState.can-run: MenuItem { title: "Run"; activated => { EditorState.action("run"); } }
+            if EditorState.can-run: MenuSeparator { }
+            MenuItem { title: "Cut"; enabled: EditorState.has-selection && !EditorState.locked; activated => { EditorState.action("cut"); } }
             MenuItem { title: "Copy"; enabled: EditorState.has-selection; activated => { EditorState.action("copy"); } }
-            MenuItem { title: "Paste"; activated => { EditorState.action("paste"); } }
+            MenuItem { title: "Paste"; enabled: !EditorState.locked; activated => { EditorState.action("paste"); } }
             MenuItem { title: "Select all"; activated => { EditorState.action("all"); } }
             MenuSeparator { }
             MenuItem { title: "Undo"; enabled: EditorState.can-undo; activated => { EditorState.action("undo"); } }
-            MenuItem { title: "Comment on/off"; activated => { EditorState.action("comment"); } }
-            MenuItem { title: "Format"; activated => { EditorState.action("format"); } }
-            MenuItem { title: "Minimize"; activated => { EditorState.action("minimize"); } }
+            MenuItem { title: "Comment on/off"; enabled: !EditorState.locked; activated => { EditorState.action("comment"); } }
+            MenuItem { title: "Format"; enabled: !EditorState.locked; activated => { EditorState.action("format"); } }
+            MenuItem { title: "Minimize"; enabled: !EditorState.locked; activated => { EditorState.action("minimize"); } }
         }
     }
     Bar {

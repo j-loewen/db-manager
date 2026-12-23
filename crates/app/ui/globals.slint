@@ -306,6 +306,8 @@ export global EditorState {
     in property <int> focus-request;
     in property <bool> has-selection;
     in property <bool> can-undo;
+    in property <bool> locked;
+    in property <bool> can-run: true;
     /// Cell width, line height, area.
     callback resized(length, length, length, length);
     callback scroll(int, int);
@@ -374,6 +376,7 @@ export struct StructureItem {
     name: string,
     detail: string,
     can-drop: bool,
+    can-open: bool,
 }
 
 export global StructureState {
@@ -381,10 +384,21 @@ export global StructureState {
     in property <[StructureItem]> indexes;
     in property <[StructureItem]> keys;
     in property <[StructureItem]> triggers;
-    in property <[CodeLine]> sql;
-    in property <int> sql-columns;
+    /// "table", "view", "index" or "trigger".
+    in property <string> kind;
+    /// About an index or trigger.
+    in property <[StructureItem]> facts;
     in property <bool> editable;
-    in property <bool> is-table;
+    in property <bool> can-drop;
+    /// Why the SQL can only be read; empty: it can be changed.
+    in property <string> locked;
+    in property <bool> dirty;
+    in property <bool> saving;
+    /// Why saving failed.
+    in property <string> problem;
+    /// Whether the part below the SQL is shown.
+    in property <bool> visual: true;
+    in-out property <float> split: 0.45;
     in property <string> error;
     callback open-rows();
     callback refresh();
@@ -395,6 +409,14 @@ export global StructureState {
     callback drop-index(int);
     callback drop-trigger(int);
     callback copy-sql();
+    callback save();
+    callback discard();
+    callback format();
+    callback toggle-visual();
+    callback open-table();
+    callback drop-this();
+    callback open-index(int);
+    callback open-trigger(int);
 }
 
 export struct NewColumn {

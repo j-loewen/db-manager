@@ -1,0 +1,291 @@
+//! Changing a view, trigger or index by its SQL.
+
+use crate::ddl::drop_object;
+use crate::dialect::DbKind;
+use crate::schema::{IndexInfo, ObjectInfo, ObjectKind, TableInfo, full_name};
+use crate::sql::batch::batches;
+use crate::sql::split::{script, statements};
+use crate::sql::token::{Token, TokenKind, tokenize, unquote};
+use std::ops::Range;
+
+type Name = (Option<String>, String);
+
+/// The beginning of a CREATE statement.
+struct Head {
+    /// CREATE, CREATE OR ALTER or ALTER.
+    verb: Range<usize>,
+    what: ObjectKind,
+    name: Name,
+    /// The table of an index or trigger.
+    on: Option<Name>,
+    /// Number of the first piece after the name.
+    rest: usize,
+}
+
+fn is(sql: &str, t: Option<&Token>, word: &str) -> bool {
+    t.is_some_and(|t| t.kind == TokenKind::Word && t.text(sql).eq_ignore_ascii_case(word))
+}
+
+/// `a.b` from piece `i` on, and where it ends.
+fn name(sql: &str, code: &[Token], mut i: usize) -> Option<(Name, usize)> {
+    let part = |i: usize| {
+        let text = code.get(i)?.text(sql);
+        if text.starts_with(['[', '"', '`', '\'']) {
+            return Some(unquote(text));
+        }
+        (code[i].kind == TokenKind::Word).then(|| text.to_string())
+    };
+    let mut parts = vec![part(i)?];
+    i += 1;
+    while code.get(i).is_some_and(|t| t.text(sql) == ".") {
+        parts.push(part(i + 1)?);
+        i += 2;
+    }
+    let last = parts.pop()?;
+    Some(((parts.pop(), last), i))
+}
+
+fn head(sql: &str, code: &[Token]) -> Option<Head> {
+    let first = code.first()?;
+    if !is(sql, Some(first), "CREATE") && !is(sql, Some(first), "ALTER") {
+        return None;
+    }
+    let mut i = 1;
+    if is(sql, code.get(1), "OR") {
+        i = 3;
+    }
+    let verb = first.start..code.get(i - 1)?.end;
+    // UNIQUE, CLUSTERED and the like stand before INDEX.
+    let (at, what) = (i..(i + 4).min(code.len())).find_map(|n| {
+        let kinds = [ObjectKind::View, ObjectKind::Trigger, ObjectKind::Index];
+        kinds.into_iter().find(|k| is(sql, code.get(n), k.word())).map(|k| (n, k))
+    })?;
+    let mut i = at + 1;
+    if is(sql, code.get(i), "IF") {
+        i += 3;
+    }
+    let (found, rest) = name(sql, code, i)?;
+    let on = (what != ObjectKind::View)
+        .then(|| (rest..code.len()).find(|&n| is(sql, code.get(n), "ON")))
+        .flatten()
+        .and_then(|n| name(sql, code, n + 1))
+        .map(|n| n.0);
+    Some(Head { verb, what, name: found, on, rest })
+}
+
+fn code(sql: &str, db: DbKind) -> Vec<Token> {
+    tokenize(sql, db).into_iter().filter(Token::is_code).collect()
+}
+
+/// Whether both name the same; without a schema, `dbo` is meant.
+fn same(db: DbKind, written: &Name, schema: Option<&str>, name: &str) -> bool {
+    let equal = |a: &str, b: &str| a.to_lowercase() == b.to_lowercase();
+    let default = if db == DbKind::SqlServer { "dbo" } else { "main" };
+    equal(&written.1, name) && equal(written.0.as_deref().unwrap_or(default), schema.unwrap_or("main"))
+}
+
+/// Indexes with their own SQL, the one that holds the rows first: the
+/// others of a view need it.
+fn index_sql<'a>(indexes: impl Iterator<Item = &'a IndexInfo>) -> Result<Vec<String>, String> {
+    let mut list: Vec<&IndexInfo> = indexes.collect();
+    if let Some(i) = list.iter().find(|i| !i.exact) {
+        return Err(format!("The index {} would be lost, and it cannot be made again here. Use a query.", i.name));
+    }
+    list.sort_by_key(|i| !i.kind.starts_with("clustered"));
+    Ok(list.into_iter().map(|i| i.sql.clone()).collect())
+}
+
+/// The statements that put `sql` in the place of a view, or of an index or
+/// trigger (`part`) of the table. They belong into one transaction.
+pub fn replace(
+    db: DbKind,
+    table: &TableInfo,
+    part: Option<(ObjectKind, &str)>,
+    sql: &str,
+) -> Result<Vec<String>, String> {
+    let (what, old) = part.unwrap_or((table.kind, &table.name));
+    if what == ObjectKind::Table {
+        return Err("The SQL of a table cannot be changed directly.".into());
+    }
+    let sql = sql.trim_end();
+    let code = code(sql, db);
+    let one = match db {
+        DbKind::SqlServer if what == ObjectKind::Index => {
+            batches(sql, db).len() == 1 && statements(sql, &code, true, db).len() == 1
+        }
+        DbKind::SqlServer => batches(sql, db).len() == 1,
+        _ => script(sql, db).len() == 1,
+    };
+    let word = what.word();
+    let head = head(sql, &code).filter(|h| h.what == what && one);
+    let Some(head) = head else {
+        return Err(format!("Only one statement that creates this {word} can be saved here. Use a query for more."));
+    };
+    // An index has no schema of its own.
+    let schema =
+        if what == ObjectKind::Index && db == DbKind::SqlServer { Some("dbo") } else { table.schema.as_deref() };
+    if !same(db, &head.name, schema, old) {
+        let shown = full_name(if what == ObjectKind::Index { None } else { table.schema.as_deref() }, old);
+        return Err(format!("The name in the SQL must stay {shown}. Use a query to make another {word}."));
+    }
+    if let Some(on) = &head.on
+        && !same(db, on, table.schema.as_deref(), &table.name)
+    {
+        return Err(format!("The {word} must stay on {}. Use a query to make another one.", table.full_name()));
+    }
+    let drop = |kind, name: &str| {
+        let schema = if kind == ObjectKind::Index { None } else { table.schema.clone() };
+        drop_object(
+            db,
+            &ObjectInfo { kind, schema, name: name.into(), parent: table.full_name(), ..Default::default() },
+        )
+    };
+    if what == ObjectKind::Index {
+        let index = table.indexes.iter().find(|i| i.name == old).ok_or("There is no such index any more.")?;
+        if !index.exact {
+            return Err("This index cannot be made again here as it is. Use a query.".into());
+        }
+        let create = format!("CREATE{}", &sql[head.verb.end..]);
+        let mut out = vec![drop(what, old), format!("{}{create}", &sql[..head.verb.start])];
+        // Without it, a view's other indexes go too.
+        if table.kind == ObjectKind::View && index.kind.starts_with("clustered") {
+            out.extend(index_sql(table.indexes.iter().filter(|i| i.name != old))?);
+        }
+        return Ok(out);
+    }
+    if db == DbKind::SqlServer {
+        // ALTER keeps the permissions.
+        let mut out = vec![format!("{}ALTER{}", &sql[..head.verb.start], &sql[head.verb.end..])];
+        if what == ObjectKind::View {
+            out.extend(index_sql(table.indexes.iter())?);
+        } else if table.triggers.iter().any(|t| t.name == old && t.disabled) {
+            let name = db.quote_table(&full_name(table.schema.as_deref(), old));
+            out.push(format!("DISABLE TRIGGER {name} ON {}", db.quote_table(&table.full_name())));
+        }
+        return Ok(out);
+    }
+    let mut out = vec![drop(what, old), sql.to_string()];
+    if what == ObjectKind::View {
+        // They went with the view.
+        out.extend(table.triggers.iter().map(|t| t.sql.clone()));
+        // SQLite looks at the text of a view only when it is used.
+        out.push(format!("SELECT * FROM {} LIMIT 0", db.quote_table(&table.full_name())));
+    }
+    Ok(out)
+}
+
+/// When a trigger runs: "after insert, update".
+pub fn trigger_events(db: DbKind, sql: &str) -> String {
+    let code = code(sql, db);
+    let Some(head) = head(sql, &code) else { return String::new() };
+    let mut when = "before";
+    let mut events = Vec::new();
+    for i in head.rest..code.len() {
+        let here = |w: &str| is(sql, code.get(i), w);
+        let execute = is(sql, code.get(i - 1), "EXECUTE") || is(sql, code.get(i - 1), "EXEC");
+        if here("BEGIN") || (here("AS") && !execute) {
+            break;
+        } else if here("AFTER") || (here("FOR") && db == DbKind::SqlServer) {
+            when = "after";
+        } else if here("INSTEAD") {
+            when = "instead of";
+        }
+        for e in ["insert", "update", "delete"] {
+            if here(e) && !events.contains(&e) {
+                events.push(e);
+            }
+        }
+    }
+    format!("{when} {}", events.join(", "))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::schema::{Identity, TriggerInfo};
+
+    fn table(kind: ObjectKind, schema: Option<&str>, name: &str) -> TableInfo {
+        let index = |name: &str, kind: &str, sql: &str| IndexInfo {
+            name: name.into(),
+            kind: kind.into(),
+            sql: sql.into(),
+            exact: true,
+            ..Default::default()
+        };
+        TableInfo {
+            kind,
+            schema: schema.map(Into::into),
+            name: name.into(),
+            columns: vec![],
+            identity: Identity::None(String::new()),
+            indexes: vec![index("ix", "nonclustered", "IX"), index("cx", "clustered", "CX")],
+            foreign_keys: vec![],
+            triggers: vec![TriggerInfo { name: "tr".into(), sql: "TR".into(), disabled: true }],
+            sql: String::new(),
+        }
+    }
+
+    #[test]
+    fn on_sql_server() {
+        let k = DbKind::SqlServer;
+        let v = table(ObjectKind::View, Some("dbo"), "my v");
+        for create in ["CREATE", "create or alter", "ALTER"] {
+            let sql = format!("-- note\n{create} VIEW [my v] AS SELECT 1 AS a;\n");
+            let all = replace(k, &v, None, &sql).unwrap();
+            assert_eq!(all, ["-- note\nALTER VIEW [my v] AS SELECT 1 AS a;", "CX", "IX"]);
+        }
+        for bad in [
+            "CREATE VIEW other AS SELECT 1 AS a",
+            "CREATE VIEW x.[my v] AS SELECT 1 AS a",
+            "CREATE VIEW [my v] AS SELECT 1 AS a\nGO\nDROP TABLE t",
+            "DROP VIEW [my v]",
+            "SELECT 1",
+            "",
+        ] {
+            assert!(replace(k, &v, None, bad).is_err(), "{bad}");
+        }
+        let t = table(ObjectKind::Table, Some("s"), "t");
+        assert!(replace(k, &t, None, "CREATE TABLE s.t (a int)").is_err());
+        let tr = Some((ObjectKind::Trigger, "tr"));
+        assert_eq!(
+            replace(k, &t, tr, "CREATE TRIGGER s.tr ON s.t AFTER INSERT AS SELECT 1; SELECT 2").unwrap(),
+            ["ALTER TRIGGER s.tr ON s.t AFTER INSERT AS SELECT 1; SELECT 2", "DISABLE TRIGGER [s].[tr] ON [s].[t]"]
+        );
+        assert!(replace(k, &t, tr, "CREATE TRIGGER tr ON s.t AFTER INSERT AS SELECT 1").is_err());
+        assert!(replace(k, &t, tr, "CREATE TRIGGER s.tr ON s.u AFTER INSERT AS SELECT 1").is_err());
+        let ix = Some((ObjectKind::Index, "ix"));
+        let sql = "CREATE UNIQUE NONCLUSTERED INDEX [ix] ON [s].[t] ([a])";
+        assert_eq!(replace(k, &t, ix, sql).unwrap(), ["DROP INDEX [ix] ON [s].[t]", sql]);
+        assert!(replace(k, &t, ix, &format!("{sql}; DELETE FROM s.t")).is_err());
+        assert!(replace(k, &t, ix, "CREATE INDEX ix ON t (a)").is_err());
+    }
+
+    #[test]
+    fn on_sqlite() {
+        let k = DbKind::Sqlite;
+        let v = table(ObjectKind::View, None, "v");
+        let sql = "CREATE VIEW v AS SELECT 1";
+        assert_eq!(replace(k, &v, None, sql).unwrap(), ["DROP VIEW [v]", sql, "TR", "SELECT * FROM [v] LIMIT 0"]);
+        assert!(replace(k, &v, None, &format!("{sql}; DROP TABLE t")).is_err());
+        let t = table(ObjectKind::Table, None, "t");
+        let sql = "CREATE TRIGGER \"tr\" BEFORE UPDATE OF a ON t BEGIN SELECT 1; SELECT 2; END";
+        assert_eq!(replace(k, &t, Some((ObjectKind::Trigger, "tr")), sql).unwrap(), ["DROP TRIGGER [tr]", sql]);
+        let sql = "CREATE INDEX IF NOT EXISTS ix ON t (a)";
+        assert_eq!(replace(k, &t, Some((ObjectKind::Index, "ix")), sql).unwrap(), ["DROP INDEX [ix]", sql]);
+    }
+
+    #[test]
+    fn events() {
+        let of = |k, sql| trigger_events(k, sql);
+        let (ms, lite) = (DbKind::SqlServer, DbKind::Sqlite);
+        assert_eq!(
+            of(ms, "CREATE TRIGGER a ON t WITH EXECUTE AS OWNER FOR INSERT, UPDATE AS DELETE FROM u"),
+            "after insert, update"
+        );
+        assert_eq!(of(ms, "CREATE TRIGGER a ON t INSTEAD OF DELETE AS SELECT 1"), "instead of delete");
+        assert_eq!(
+            of(lite, "CREATE TRIGGER a UPDATE OF b ON t FOR EACH ROW BEGIN DELETE FROM u; END"),
+            "before update"
+        );
+    }
+}

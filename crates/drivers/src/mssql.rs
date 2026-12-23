@@ -5,7 +5,9 @@ use async_trait::async_trait;
 use dbm_core::edits::{Origin, Row};
 use dbm_core::export::RowSink;
 use dbm_core::query::{Statement, TableQuery, long_columns};
-use dbm_core::schema::{ColumnInfo, ForeignKey, Identity, IndexInfo, ObjectInfo, ObjectKind, TableInfo, full_name};
+use dbm_core::schema::{
+    ColumnInfo, ForeignKey, Identity, IndexInfo, ObjectInfo, ObjectKind, TableInfo, TriggerInfo, full_name, split_name,
+};
 use dbm_core::sql::batch::{batches, may_write};
 use dbm_core::sql::split::{Verb, statements};
 use dbm_core::sql::token::{Token, TokenKind, tokenize};
@@ -619,8 +621,26 @@ impl Drop for MssqlSession {
 
 /// Runs a batch whose results do not matter.
 async fn plain(client: &mut TdsClient, cancel: &CancelHandle, sql: String) -> Result<()> {
-    client.execute(sql, ExecuteOptions { cancel: Some(cancel), ..Default::default() }).await.map_err(error)?;
-    client.close_query().await.map_err(error)
+    let options = ExecuteOptions { cancel: Some(cancel), ..Default::default() };
+    let result = client.execute(sql.clone(), options).await.map(|_| ());
+    let result = if result.is_ok() { client.close_query().await } else { result };
+    result.map_err(|e| {
+        let offset = place(&e, &sql);
+        DbError { offset, ..error(e) }
+    })
+}
+
+/// The first code of the line an error is about. Lines inside a procedure
+/// count only where the SQL is the one that makes it.
+fn place(e: &Error, sql: &str) -> Option<usize> {
+    let Error::SqlServerError { diagnostics } = e else { return None };
+    let code = tokenize(sql, KIND).into_iter().find(Token::is_code)?;
+    let creates = ["CREATE", "ALTER"].iter().any(|w| code.text(sql).eq_ignore_ascii_case(w));
+    let own = |name: &str| name.is_empty() || (creates && sql.contains(&split_name(name).1));
+    let first = diagnostics.errors.first().filter(|e| own(e.proc_name.as_deref().unwrap_or_default()))?;
+    let line = usize::try_from(first.line_number?).ok().filter(|l| *l > 0)?;
+    let at = sql.split_inclusive('\n').take(line - 1).map(str::len).sum::<usize>();
+    Some(at + sql[at..].len() - sql[at..].trim_start().len())
 }
 
 /// Runs a batch and adds an outcome for every result; whether it failed.
@@ -702,19 +722,8 @@ async fn run_batch(
             }
             Err(e) => {
                 failed = true;
-                let line = match &e {
-                    Error::SqlServerError { diagnostics } => {
-                        diagnostics.errors.first().filter(|e| e.proc_name.as_deref().unwrap_or_default().is_empty())
-                    }
-                    _ => None,
-                }
-                .and_then(|e| e.line_number);
-                let mut e = error(e);
-                if let Some(line) = line.and_then(|l| usize::try_from(l).ok()).filter(|l| *l > 0) {
-                    let at = sql.split_inclusive('\n').take(line - 1).map(str::len).sum::<usize>();
-                    let blank = sql[at..].len() - sql[at..].trim_start().len();
-                    e.offset = Some(range.start + at + blank);
-                }
+                let offset = place(&e, sql).map(|at| range.start + at);
+                let e = DbError { offset, ..error(e) };
                 let stop = e.cancelled || !client.has_open_batch();
                 out.push(Outcome { error: Some(e), elapsed: start.elapsed(), ..new() });
                 if stop {
@@ -751,8 +760,12 @@ async fn describe(client: &mut TdsClient, cancel: &CancelHandle, name: &str) -> 
          LEFT JOIN sys.identity_columns ic ON ic.object_id = c.object_id AND ic.column_id = c.column_id
          WHERE c.object_id = @t ORDER BY c.column_id;
          SELECT i.name, i.is_unique, i.is_primary_key, i.is_unique_constraint, i.type_desc, i.filter_definition,
-         c.name, x.is_descending_key, x.is_included_column, c.is_nullable
-         FROM sys.indexes i JOIN sys.index_columns x ON x.object_id = i.object_id AND x.index_id = i.index_id
+         c.name, x.is_descending_key, x.is_included_column, c.is_nullable,
+         i.type, i.is_disabled, i.is_padded, i.fill_factor, i.ignore_dup_key, i.allow_row_locks, i.allow_page_locks,
+         ds.name, ds.type, ds.is_default,
+         (SELECT MIN(p.data_compression_desc) FROM sys.partitions p WHERE p.object_id = i.object_id AND p.index_id = i.index_id),
+         (SELECT st.no_recompute FROM sys.stats st WHERE st.object_id = i.object_id AND st.stats_id = i.index_id)
+         FROM sys.indexes i LEFT JOIN sys.data_spaces ds ON ds.data_space_id = i.data_space_id JOIN sys.index_columns x ON x.object_id = i.object_id AND x.index_id = i.index_id
          JOIN sys.columns c ON c.object_id = x.object_id AND c.column_id = x.column_id
          WHERE i.object_id = @t AND i.type > 0 AND i.is_hypothetical = 0
          ORDER BY i.is_primary_key DESC, i.name, x.is_included_column, x.key_ordinal, x.index_column_id;
@@ -763,7 +776,7 @@ async fn describe(client: &mut TdsClient, cancel: &CancelHandle, name: &str) -> 
          JOIN sys.columns a ON a.object_id = k.parent_object_id AND a.column_id = x.parent_column_id
          JOIN sys.columns b ON b.object_id = k.referenced_object_id AND b.column_id = x.referenced_column_id
          WHERE k.parent_object_id = @t ORDER BY k.name, x.constraint_column_id;
-         SELECT name, OBJECT_DEFINITION(object_id) FROM sys.triggers WHERE parent_id = @t ORDER BY name;
+         SELECT name, OBJECT_DEFINITION(object_id), is_disabled FROM sys.triggers WHERE parent_id = @t ORDER BY name;
          SELECT name, definition FROM sys.check_constraints WHERE parent_object_id = @t ORDER BY name;"
     );
     let options = ExecuteOptions { cancel: Some(cancel), ..Default::default() };
@@ -792,7 +805,14 @@ async fn describe(client: &mut TdsClient, cancel: &CancelHandle, name: &str) -> 
         identity: Identity::None(String::new()),
         indexes: Vec::new(),
         foreign_keys: Vec::new(),
-        triggers: triggers.iter().map(|r| (s(&r[0]), s(&r[1]))).collect(),
+        triggers: triggers
+            .iter()
+            .map(|r| TriggerInfo {
+                name: s(&r[0]),
+                sql: opt(&r[1]).unwrap_or_default().trim().into(),
+                disabled: yes(&r[2]),
+            })
+            .collect(),
         sql: String::new(),
     };
     // The lines of the CREATE TABLE.
@@ -855,26 +875,44 @@ async fn describe(client: &mut TdsClient, cancel: &CancelHandle, name: &str) -> 
         } else if unique && first[5].is_null() && key.iter().all(|r| !yes(&r[9])) && second.is_none() {
             second = Some(places);
         }
-        let mut sql = String::new();
-        if is_primary || constraint {
+        let sql;
+        let own = is_primary || constraint;
+        if own {
             let what = if is_primary { "PRIMARY KEY" } else { "UNIQUE" };
-            lines.push(format!("CONSTRAINT {} {what} {kind} ({list})", KIND.quote(&name)));
+            let line = format!("CONSTRAINT {} {what} {kind} ({list})", KIND.quote(&name));
+            sql = format!("ALTER TABLE {table} ADD {line}");
+            lines.push(line);
         } else {
             let unique = if unique { "UNIQUE " } else { "" };
-            let columns = if list.is_empty() { String::new() } else { format!(" ({list})") };
-            sql = format!("CREATE {unique}{kind} INDEX {} ON {table}{columns}", KIND.quote(&name));
+            let names: Vec<String> = included.iter().map(|r| KIND.quote(&s(&r[6]))).collect();
+            // A columnstore index counts all its columns as included.
+            let columns = match list.is_empty() {
+                true if kind.starts_with("NON") => format!(" ({})", names.join(", ")),
+                true => String::new(),
+                false => format!(" ({list})"),
+            };
+            let mut create = format!("CREATE {unique}{kind} INDEX {} ON {table}{columns}", KIND.quote(&name));
             if !included.is_empty() && !list.is_empty() {
-                let names: Vec<String> = included.iter().map(|r| KIND.quote(&s(&r[6]))).collect();
-                let _ = write!(sql, " INCLUDE ({})", names.join(", "));
+                let _ = write!(create, " INCLUDE ({})", names.join(", "));
             }
             if let Some(f) = opt(&first[5]) {
-                let _ = write!(sql, " WHERE {f}");
+                let _ = write!(create, " WHERE {f}");
             }
+            create.push_str(&index_options(first));
+            sql = create;
         }
         t.indexes.push(IndexInfo {
             name,
             unique,
-            automatic: is_primary || constraint,
+            automatic: own,
+            exact: !own
+                && matches!(first[10], Value::Int(1 | 2 | 5 | 6))
+                && !yes(&first[11])
+                && s(&first[18]).trim() == "FG",
+            descending: key.iter().map(|r| yes(&r[7])).collect(),
+            included: if key.is_empty() { Vec::new() } else { included.iter().map(|r| s(&r[6])).collect() },
+            kind: kind.to_lowercase(),
+            filter: opt(&first[5]),
             columns: key.iter().chain(if key.is_empty() { &included } else { &[][..] }).map(|r| s(&r[6])).collect(),
             sql,
         });
@@ -920,6 +958,37 @@ async fn describe(client: &mut TdsClient, cancel: &CancelHandle, name: &str) -> 
     };
     t.sql = t.sql.trim().to_string();
     Ok(t)
+}
+
+/// What an index was made with, as far as it is not the default.
+fn index_options(r: &[Value]) -> String {
+    let columnstore = matches!(r[10], Value::Int(5 | 6));
+    let mut with = Vec::new();
+    if yes(&r[12]) {
+        with.push("PAD_INDEX = ON".to_string());
+    }
+    if yes(&r[13]) {
+        with.push(format!("FILLFACTOR = {}", s(&r[13])));
+    }
+    for (at, usual, name) in [
+        (14, false, "IGNORE_DUP_KEY"),
+        (21, false, "STATISTICS_NORECOMPUTE"),
+        (15, true, "ALLOW_ROW_LOCKS"),
+        (16, true, "ALLOW_PAGE_LOCKS"),
+    ] {
+        if !columnstore && !r[at].is_null() && yes(&r[at]) != usual {
+            with.push(format!("{name} = {}", if usual { "OFF" } else { "ON" }));
+        }
+    }
+    let compression = s(&r[20]);
+    if !matches!(compression.as_str(), "NONE" | "" | "COLUMNSTORE") && !r[20].is_null() {
+        with.push(format!("DATA_COMPRESSION = {compression}"));
+    }
+    let mut out = if with.is_empty() { String::new() } else { format!(" WITH ({})", with.join(", ")) };
+    if s(&r[18]).trim() == "FG" && !yes(&r[19]) {
+        let _ = write!(out, " ON {}", KIND.quote(&s(&r[17])));
+    }
+    out
 }
 
 fn full_type(schema: &str, name: &str) -> String {

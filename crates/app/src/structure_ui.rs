@@ -1,38 +1,117 @@
 //! A tab with a table's structure, and the dialogs that change it.
 
+use crate::editor_ui::Pane;
 use crate::state::*;
 use crate::*;
 use dbm_core::ddl;
+use dbm_core::replace::{replace, trigger_events};
 use dbm_core::schema::{ObjectInfo, ObjectKind, TableInfo};
 use dbm_core::{DbKind, schema};
 use slint::{Model, ModelRc, VecModel};
 
 pub struct StructureTab {
+    /// The table or view.
     pub name: String,
+    /// The index or trigger of it that is shown alone.
+    pub part: Option<(ObjectKind, String)>,
     info: Option<TableInfo>,
     pub started: bool,
     error: String,
+    pub pane: Pane,
+    /// The SQL as it is in the database.
+    original: String,
+    /// Why saving failed.
+    problem: String,
+    saving: bool,
 }
 
 impl StructureTab {
     pub fn failed(&self) -> bool {
         self.started && !self.error.is_empty()
     }
+
+    /// The SQL was changed and not saved.
+    pub fn dirty(&self) -> bool {
+        self.pane.editor.text() != self.original
+    }
 }
 
 pub fn open(a: &mut App, conn: &str, name: &str) {
-    let same = |t: &Tab| t.conn == conn && matches!(&t.page, Page::Structure(s) if s.name.eq_ignore_ascii_case(name));
+    open_tab(a, conn, name, None);
+}
+
+/// Opens an index or trigger of a table.
+pub fn open_part(a: &mut App, conn: &str, table: &str, kind: ObjectKind, name: &str) {
+    open_tab(a, conn, table, Some((kind, name.to_string())));
+}
+
+fn open_tab(a: &mut App, conn: &str, name: &str, part: Option<(ObjectKind, String)>) {
+    let same = |t: &Tab| {
+        t.conn == conn && matches!(&t.page, Page::Structure(s) if s.name.eq_ignore_ascii_case(name) && s.part == part)
+    };
     if let Some(i) = a.tabs.iter().position(same) {
         return tabs::activate(a, i);
     }
-    let tab = StructureTab { name: name.into(), info: None, started: false, error: String::new() };
-    tabs::add(a, conn, format!("{name} (structure)"), Page::Structure(Box::new(tab)));
+    let title = match &part {
+        Some((kind, name)) => format!("{name} ({})", kind.word()),
+        None => format!("{name} (structure)"),
+    };
+    let tab = StructureTab {
+        name: name.into(),
+        part,
+        info: None,
+        started: false,
+        error: String::new(),
+        pane: Pane::new(""),
+        original: String::new(),
+        problem: String::new(),
+        saving: false,
+    };
+    tabs::add(a, conn, title, Page::Structure(Box::new(tab)));
 }
 
 fn tab(a: &mut App, id: i32) -> Option<&mut StructureTab> {
     match &mut a.tab(id)?.page {
         Page::Structure(s) => Some(s),
         _ => None,
+    }
+}
+
+type Part = Option<(ObjectKind, String)>;
+
+/// The SQL of a page as it is in the database, and why it can only be read.
+fn text_of(t: &TableInfo, part: &Part, kind: DbKind) -> Result<(String, &'static str), String> {
+    let gone = |what: &str, name: &str| format!("There is no {what} named {name} on {} any more.", t.full_name());
+    match part {
+        Some((ObjectKind::Trigger, name)) => {
+            let trigger = t.triggers.iter().find(|x| x.name == *name).ok_or_else(|| gone("trigger", name))?;
+            let locked = if trigger.sql.is_empty() { "Its text is encrypted, or you may not see it" } else { "" };
+            Ok((trigger.sql.clone(), locked))
+        }
+        Some((_, name)) => {
+            let index = t.indexes.iter().find(|x| x.name == *name).ok_or_else(|| gone("index", name))?;
+            let locked = match () {
+                () if index.automatic => "Belongs to a key of the table",
+                () if !index.exact => "This kind of index can only be changed with a query",
+                () => "",
+            };
+            Ok((index.sql.clone(), locked))
+        }
+        None if t.kind == ObjectKind::View => {
+            let hidden = t.sql.starts_with("-- The text of this view");
+            Ok((t.sql.clone(), if hidden { "Its text is encrypted, or you may not see it" } else { "" }))
+        }
+        None => {
+            let mut sql = t.sql.clone();
+            let more =
+                t.indexes.iter().filter(|i| !i.automatic).map(|i| &i.sql).chain(t.triggers.iter().map(|t| &t.sql));
+            for s in more.filter(|s| !s.is_empty()) {
+                // SQL Server wants a trigger alone in its batch.
+                sql.push_str(if kind == DbKind::SqlServer { "\nGO\n\n" } else { ";\n\n" });
+                sql.push_str(s);
+            }
+            Ok((sql, "Change a table in the visual editor, or with a query"))
+        }
     }
 }
 
@@ -51,11 +130,7 @@ pub fn load(a: &mut App, id: i32) {
             }
         },
         move |a, r| {
-            let Some(t) = tab(a, id) else { return };
-            match r {
-                Ok(info) => (t.info, t.error) = (Some(info), String::new()),
-                Err(e) => (t.info, t.error) = (None, e.message),
-            }
+            loaded(a, id, &conn, r.map_err(|e| e.message));
             if a.is_current(id) {
                 show(a, id);
             }
@@ -63,11 +138,72 @@ pub fn load(a: &mut App, id: i32) {
     );
 }
 
+fn loaded(a: &mut App, id: i32, conn: &str, r: Result<TableInfo, String>) {
+    let (kind, read_only) = (a.kind(conn), a.read_only(conn));
+    let Some(t) = tab(a, id) else { return };
+    let r = r.and_then(|info| Ok((text_of(&info, &t.part, kind)?, info)));
+    let ((sql, locked), info) = match r {
+        Ok(r) => r,
+        // What was typed stays readable.
+        Err(e) if t.dirty() => return t.problem = e,
+        Err(e) => {
+            (t.info, t.error) = (None, e);
+            return;
+        }
+    };
+    (t.info, t.error) = (Some(info), String::new());
+    let fresh = Pane::new(&sql);
+    // Typed in the meantime, or nothing new: the text stays as it is.
+    if !t.dirty() && fresh.editor.text() != t.original {
+        t.original = fresh.editor.text().to_string();
+        t.pane = fresh;
+        t.problem.clear();
+    }
+    t.pane.locked = read_only || !locked.is_empty();
+}
+
+/// What an index or trigger is like, in words.
+fn facts(t: &TableInfo, part: &Part, kind: DbKind) -> Vec<StructureItem> {
+    let mut out = vec![("Table", t.full_name())];
+    match part {
+        Some((ObjectKind::Index, name)) => {
+            let Some(i) = t.indexes.iter().find(|i| i.name == *name) else { return Vec::new() };
+            let down = |n: usize| i.descending.get(n).is_some_and(|d| *d);
+            let columns = i.columns.iter().enumerate();
+            let columns = columns.map(|(n, c)| if down(n) { format!("{c} (descending)") } else { c.clone() });
+            out.push(("Columns", columns.collect::<Vec<_>>().join(", ")));
+            if !i.included.is_empty() {
+                out.push(("Included columns", i.included.join(", ")));
+            }
+            out.push(("Unique", if i.unique { "yes" } else { "no" }.into()));
+            if !i.kind.is_empty() {
+                out.push(("Kind", i.kind.clone()));
+            }
+            if let Some(f) = &i.filter {
+                out.push(("Only rows with", f.clone()));
+            }
+        }
+        Some((_, name)) => {
+            let Some(x) = t.triggers.iter().find(|x| x.name == *name) else { return Vec::new() };
+            out.push(("Runs", trigger_events(kind, &x.sql)));
+            if kind == DbKind::SqlServer {
+                out.push(("Enabled", if x.disabled { "no" } else { "yes" }.into()));
+            }
+        }
+        None => return Vec::new(),
+    }
+    out.into_iter()
+        .filter(|f| !f.1.trim().is_empty())
+        .map(|(name, detail)| StructureItem { name: name.into(), detail: detail.into(), ..Default::default() })
+        .collect()
+}
+
 pub fn show(a: &mut App, id: i32) {
     let ui = a.ui();
     let state = ui.global::<StructureState>();
     let Some(conn) = a.tab(id).map(|t| t.conn.clone()) else { return };
     let (kind, read_only) = (a.kind(&conn), a.read_only(&conn));
+    state.set_visual(a.settings.structure_visual);
     let Some(t) = tab(a, id) else { return };
     state.set_error(t.error.as_str().into());
     let empty = TableInfo {
@@ -112,6 +248,7 @@ pub fn show(a: &mut App, id: i32) {
             )
             .into(),
             can_drop: !i.automatic && !read_only,
+            can_open: !i.sql.is_empty(),
         })
         .collect();
     let rule = |what: &str, r: &str| if r == "NO ACTION" { String::new() } else { format!(" · {what} {r}") };
@@ -125,36 +262,42 @@ pub fn show(a: &mut App, id: i32) {
             StructureItem {
                 name: k.columns.join(", ").into(),
                 detail: format!("→ {to}{rules}").into(),
-                can_drop: false,
+                ..Default::default()
             }
         })
         .collect();
     let triggers: Vec<StructureItem> = info
         .triggers
         .iter()
-        .map(|(name, sql)| StructureItem {
-            name: name.as_str().into(),
-            detail: sql.split_whitespace().take(12).collect::<Vec<_>>().join(" ").into(),
+        .map(|x| StructureItem {
+            name: x.name.as_str().into(),
+            detail: trigger_events(kind, &x.sql).into(),
             can_drop: !read_only,
+            can_open: true,
         })
         .collect();
-    let mut sql = info.sql.clone();
-    for s in info.indexes.iter().map(|i| &i.sql).chain(info.triggers.iter().map(|t| &t.1)).filter(|s| !s.is_empty()) {
-        // SQL Server wants a trigger alone in its batch.
-        sql.push_str(if kind == DbKind::SqlServer { "\nGO\n\n" } else { ";\n\n" });
-        sql.push_str(s);
-    }
-    let (lines, width) = code::view(&sql, kind);
     state.set_columns(ModelRc::new(VecModel::from(columns)));
     state.set_indexes(ModelRc::new(VecModel::from(indexes)));
     state.set_keys(ModelRc::new(VecModel::from(keys)));
     state.set_triggers(ModelRc::new(VecModel::from(triggers)));
-    state.set_sql(lines);
-    state.set_sql_columns(width);
-    state.set_editable(is_table && !read_only && !info.name.is_empty());
-    state.set_is_table(is_table);
-    let status = if info.name.is_empty() { String::new() } else { format!("{} columns", info.columns.len()) };
+    let loaded = !info.name.is_empty();
+    let locked = match text_of(info, &t.part, kind) {
+        _ if !loaded => "",
+        _ if read_only => "The database is open read-only",
+        Ok((_, why)) => why,
+        Err(_) => "",
+    };
+    state.set_facts(ModelRc::new(VecModel::from(facts(info, &t.part, kind))));
+    state.set_kind(t.part.as_ref().map_or(info.kind, |p| p.0).word().into());
+    state.set_editable(is_table && !read_only && loaded);
+    let automatic = |name: &str| info.indexes.iter().any(|i| i.name == name && i.automatic);
+    state.set_can_drop(loaded && !read_only && t.part.as_ref().is_some_and(|p| !automatic(&p.1)));
+    state.set_locked(locked.into());
+    state.set_saving(t.saving);
+    state.set_problem(t.problem.as_str().into());
+    let status = if loaded && t.part.is_none() { format!("{} columns", info.columns.len()) } else { String::new() };
     tabs::status(a, status);
+    editor_ui::draw(a);
 }
 
 /// Connection, table and structure of the active tab.
@@ -167,10 +310,162 @@ fn current(a: &mut App) -> Option<(String, TableInfo)> {
     }
 }
 
-pub fn reload(a: &mut App) {
-    if let Some(id) = a.current().map(|t| t.id) {
-        load(a, id);
+/// The text was drawn; it may be different now.
+pub fn touched(a: &mut App) {
+    let ui = a.ui();
+    let Some(Page::Structure(t)) = a.current().map(|t| &t.page) else { return };
+    let (state, dirty) = (ui.global::<StructureState>(), t.dirty());
+    if state.get_dirty() != dirty {
+        state.set_dirty(dirty);
     }
+    tabs::bar(a);
+}
+
+pub fn reload(a: &mut App) {
+    let Some(id) = a.current().map(|t| t.id) else { return };
+    if tab(a, id).is_some_and(|t| t.dirty()) {
+        let text = "The changed SQL in this tab is not saved.";
+        return dialogs::confirm(a, "Reload and lose the changes?", text, "", "Reload", true, move |a| {
+            discard(a);
+            load(a, id);
+        });
+    }
+    load(a, id);
+}
+
+/// Goes back to the SQL as it is in the database.
+pub fn discard(a: &mut App) {
+    if let Some(Page::Structure(t)) = a.current().map(|t| &mut t.page) {
+        let all = 0..t.pane.editor.text().len();
+        // One step, so that it can be undone.
+        t.pane.editor.replace(all, &t.original);
+        t.pane.editor.move_to(0, false);
+        t.pane.show_cursor();
+        t.problem.clear();
+        a.ui().global::<StructureState>().set_problem(Default::default());
+        editor_ui::draw(a);
+    }
+}
+
+pub fn toggle_visual(a: &mut App) {
+    a.settings.structure_visual = !a.settings.structure_visual;
+    a.ui().global::<StructureState>().set_visual(a.settings.structure_visual);
+    a.save_settings();
+}
+
+/// Puts the SQL in the place of what is in the database.
+pub fn save(a: &mut App) {
+    let Some(id) = a.current().map(|t| t.id) else { return };
+    let Some(conn) = a.tab(id).map(|t| t.conn.clone()) else { return };
+    let kind = a.kind(&conn);
+    let Some(t) = tab(a, id).filter(|t| t.dirty() && !t.pane.locked && !t.saving) else { return };
+    let Some(info) = &t.info else { return };
+    let sql = t.pane.editor.text().to_string();
+    let part = t.part.as_ref().map(|p| (p.0, p.1.as_str()));
+    match replace(kind, info, part, &sql) {
+        Err(e) => {
+            t.problem = e;
+            show(a, id);
+        }
+        Ok(all) if part.is_some_and(|p| p.0 == ObjectKind::Index) => {
+            let text = "The index is dropped and made again. On a large table this can take a while, and others may have to wait.";
+            let all = all.join(";\n\n");
+            dialogs::confirm(a, "Make this index again?", text, &all, "Make again", false, move |a| {
+                save_now(a, id, &conn, sql)
+            });
+        }
+        Ok(_) => save_now(a, id, &conn, sql),
+    }
+}
+
+fn save_now(a: &mut App, id: i32, conn: &str, sql: String) {
+    let kind = a.kind(conn);
+    let Some(s) = a.session(conn) else { return a.error("The database is not open.") };
+    a.ui().global::<AppState>().set_notice(Default::default());
+    let Some(t) = tab(a, id) else { return };
+    let (name, part, original) = (t.name.clone(), t.part.clone(), t.original.clone());
+    t.saving = true;
+    t.pane.locked = true;
+    t.problem.clear();
+    if a.is_current(id) {
+        show(a, id);
+    }
+    let (conn, text) = (conn.to_string(), sql.clone());
+    let work = async move {
+        // What is there now counts, not what was there when it was opened.
+        let now = s.table(&name).await.map_err(|e| (e.message, None))?;
+        let (old, _) = text_of(&now, &part, kind).map_err(|e| (e, None))?;
+        if Pane::new(&old).editor.text() != original {
+            let why = "Someone else has changed it since you opened it. Copy your text and reload (F5).";
+            return Err((why.to_string(), None));
+        }
+        // Line breaks as they were.
+        let sql = if old.contains("\r\n") { sql.replace('\n', "\r\n") } else { sql };
+        let part = part.as_ref().map(|p| (p.0, p.1.as_str()));
+        let all = replace(kind, &now, part, &sql).map_err(|e| (e, None))?;
+        let main = all.iter().find(|s| !s.starts_with("DROP ")).cloned().unwrap_or_default();
+        s.change_structure(all).await.map_err(|e| {
+            let line = e.offset.and_then(|at| main.get(..at)).map(|s| s.matches('\n').count());
+            (e.message, line)
+        })
+    };
+    a.spawn(work, move |a, r| {
+        let Some(t) = tab(a, id) else { return };
+        t.saving = false;
+        t.pane.locked = false;
+        match r {
+            Ok(()) => {
+                t.original = text;
+                let what =
+                    t.part.as_ref().map_or("View", |p| if p.0 == ObjectKind::Index { "Index" } else { "Trigger" });
+                a.notice(format!("{what} saved"), false);
+                tree_ui::after_change(a, &conn);
+            }
+            Err((e, line)) => {
+                t.problem = e;
+                if let Some(line) = line.filter(|l| *l < t.pane.editor.line_count()) {
+                    let at = t.pane.editor.line(line).start;
+                    t.pane.error_at = Some((at, t.pane.editor.version));
+                    t.pane.editor.move_to(at, false);
+                    t.pane.show_cursor();
+                }
+            }
+        }
+        if a.is_current(id) {
+            show(a, id);
+        }
+        tabs::bar(a);
+    });
+}
+
+pub fn open_table(a: &mut App) {
+    if let Some((conn, t)) = current(a) {
+        open(a, &conn, &t.full_name());
+    }
+}
+
+pub fn open_index(a: &mut App, i: i32) {
+    if let Some((conn, t)) = current(a)
+        && let Some(x) = usize::try_from(i).ok().and_then(|i| t.indexes.get(i))
+    {
+        open_part(a, &conn, &t.full_name(), ObjectKind::Index, &x.name);
+    }
+}
+
+pub fn open_trigger(a: &mut App, i: i32) {
+    if let Some((conn, t)) = current(a)
+        && let Some(x) = usize::try_from(i).ok().and_then(|i| t.triggers.get(i))
+    {
+        open_part(a, &conn, &t.full_name(), ObjectKind::Trigger, &x.name);
+    }
+}
+
+/// Drops the index or trigger of this tab.
+pub fn drop_this(a: &mut App) {
+    let Some(Page::Structure(s)) = a.current().map(|t| &t.page) else { return };
+    let Some((kind, name)) = s.part.clone() else { return };
+    let Some((conn, t)) = current(a) else { return };
+    drop(a, &conn, &ObjectInfo { kind, schema: t.schema.clone(), name, parent: t.full_name(), ..Default::default() });
 }
 
 pub fn open_rows(a: &mut App) {
@@ -180,8 +475,9 @@ pub fn open_rows(a: &mut App) {
 }
 
 pub fn copy_sql(a: &mut App) {
-    if let Some((_, t)) = current(a) {
-        a.copy(t.sql);
+    if let Some(Page::Structure(t)) = a.current().map(|t| &t.page) {
+        let sql = t.pane.editor.text().to_string();
+        a.copy(sql);
         a.notice("Copied", false);
     }
 }
@@ -300,7 +596,10 @@ pub fn rename_table(a: &mut App, conn: &str, name: &str) {
                         (p.name, t.title) = (new.clone(), new.clone());
                     }
                     Page::Structure(p) if p.name.eq_ignore_ascii_case(&old) => {
-                        (p.name, t.title) = (new.clone(), format!("{new} (structure)"));
+                        p.name = new.clone();
+                        if p.part.is_none() {
+                            t.title = format!("{new} (structure)");
+                        }
                     }
                     _ => {}
                 }
@@ -316,13 +615,20 @@ pub fn drop_column(a: &mut App, i: i32) {
     let sql = ddl::drop_column(a.kind(&conn), &t.full_name(), &c.name, c.default_name.as_deref());
     let title = format!("Drop column {}?", c.name);
     let text = "The column and all its values are deleted. This cannot be undone.";
-    confirm_change(a, &conn, &title, text, sql);
+    confirm_change(a, &conn, &title, text, sql, |_| {});
 }
 
-fn confirm_change(a: &mut App, conn: &str, title: &str, text: &str, sql: String) {
+fn confirm_change(
+    a: &mut App,
+    conn: &str,
+    title: &str,
+    text: &str,
+    sql: String,
+    done: impl FnOnce(&mut App) + Send + 'static,
+) {
     let conn = conn.to_string();
     let run = sql.clone();
-    dialogs::confirm(a, title, text, &sql, "Drop", true, move |a| tree_ui::change(a, &conn, vec![run], |_| {}));
+    dialogs::confirm(a, title, text, &sql, "Drop", true, move |a| tree_ui::change(a, &conn, vec![run], done));
 }
 
 pub fn drop(a: &mut App, conn: &str, o: &ObjectInfo) {
@@ -335,7 +641,14 @@ pub fn drop(a: &mut App, conn: &str, o: &ObjectInfo) {
             ObjectKind::Trigger => "The trigger is deleted.",
             _ => "Queries and programs that use it stop working. This cannot be undone.",
         };
-        return confirm_change(a, conn, &title, text, sql);
+        let (c, part) = (conn.to_string(), Some((o.kind, o.name.clone())));
+        let parent = o.parent.clone();
+        return confirm_change(a, conn, &title, text, sql, move |a| {
+            // Its own tab has nothing to show any more.
+            tabs::close_where(a, |t| {
+                t.conn == c && matches!(&t.page, Page::Structure(s) if s.part == part && s.name == parent)
+            });
+        });
     }
     let Some(s) = a.session(conn) else { return };
     let (conn, name) = (conn.to_string(), o.full_name());
@@ -351,7 +664,7 @@ pub fn drop(a: &mut App, conn: &str, o: &ObjectInfo) {
                 tables.join(", ")
             ));
         }
-        confirm_change(a, &conn, &title, &text, sql);
+        confirm_change(a, &conn, &title, &text, sql, |_| {});
     });
 }
 
@@ -360,7 +673,7 @@ fn drop_named(a: &mut App, i: i32, kind: ObjectKind) {
     let Ok(i) = usize::try_from(i) else { return };
     let name = match kind {
         ObjectKind::Index => t.indexes.get(i).map(|x| x.name.clone()),
-        _ => t.triggers.get(i).map(|x| x.0.clone()),
+        _ => t.triggers.get(i).map(|x| x.name.clone()),
     };
     if let Some(name) = name {
         drop(

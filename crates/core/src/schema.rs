@@ -140,7 +140,25 @@ pub struct IndexInfo {
     /// Made by a PRIMARY KEY or UNIQUE constraint; cannot be dropped.
     pub automatic: bool,
     pub columns: Vec<String>,
+    /// For each column, whether it is sorted downwards.
+    pub descending: Vec<bool>,
+    /// Columns that are only stored in it.
+    pub included: Vec<String>,
+    /// "clustered", where the database tells kinds apart.
+    pub kind: String,
+    /// The rows it is limited to, as SQL.
+    pub filter: Option<String>,
+    /// The CREATE INDEX statement; for keys what adds them, where known.
     pub sql: String,
+    /// The SQL makes just this index again.
+    pub exact: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TriggerInfo {
+    pub name: String,
+    pub sql: String,
+    pub disabled: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -172,8 +190,7 @@ pub struct TableInfo {
     pub identity: Identity,
     pub indexes: Vec<IndexInfo>,
     pub foreign_keys: Vec<ForeignKey>,
-    /// Name and SQL.
-    pub triggers: Vec<(String, String)>,
+    pub triggers: Vec<TriggerInfo>,
     /// The CREATE statement.
     pub sql: String,
 }
