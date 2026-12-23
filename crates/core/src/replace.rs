@@ -27,13 +27,16 @@ fn is(sql: &str, t: Option<&Token>, word: &str) -> bool {
 }
 
 /// `a.b` from piece `i` on, and where it ends.
-fn name(sql: &str, code: &[Token], mut i: usize) -> Option<(Name, usize)> {
+fn name(sql: &str, code: &[Token], mut i: usize, db: DbKind) -> Option<(Name, usize)> {
     let part = |i: usize| {
         let text = code.get(i)?.text(sql);
         if text.starts_with(['[', '"', '`', '\'']) {
             return Some(unquote(text));
         }
-        (code[i].kind == TokenKind::Word).then(|| text.to_string())
+        (code[i].kind == TokenKind::Word).then(|| match db {
+            DbKind::Postgres => text.to_lowercase(),
+            _ => text.to_string(),
+        })
     };
     let mut parts = vec![part(i)?];
     i += 1;
@@ -45,7 +48,7 @@ fn name(sql: &str, code: &[Token], mut i: usize) -> Option<(Name, usize)> {
     Some(((parts.pop(), last), i))
 }
 
-fn head(sql: &str, code: &[Token]) -> Option<Head> {
+fn head(sql: &str, code: &[Token], db: DbKind) -> Option<Head> {
     let first = code.first()?;
     if !is(sql, Some(first), "CREATE") && !is(sql, Some(first), "ALTER") {
         return None;
@@ -64,11 +67,13 @@ fn head(sql: &str, code: &[Token]) -> Option<Head> {
     if is(sql, code.get(i), "IF") {
         i += 3;
     }
-    let (found, rest) = name(sql, code, i)?;
+    let (found, rest) = name(sql, code, i, db)?;
     let on = (what != ObjectKind::View)
         .then(|| (rest..code.len()).find(|&n| is(sql, code.get(n), "ON")))
         .flatten()
-        .and_then(|n| name(sql, code, n + 1))
+        // ON ONLY: without the parts of a table.
+        .map(|n| if db == DbKind::Postgres && is(sql, code.get(n + 1), "ONLY") { n + 2 } else { n + 1 })
+        .and_then(|n| name(sql, code, n, db))
         .map(|n| n.0);
     Some(Head { verb, what, name: found, on, rest })
 }
@@ -79,19 +84,25 @@ fn code(sql: &str, db: DbKind) -> Vec<Token> {
 
 /// Whether both name the same; without a schema, `dbo` is meant.
 fn same(db: DbKind, written: &Name, schema: Option<&str>, name: &str) -> bool {
-    let equal = |a: &str, b: &str| a.to_lowercase() == b.to_lowercase();
+    let equal = |a: &str, b: &str| match db {
+        DbKind::Postgres => a == b,
+        _ => a.to_lowercase() == b.to_lowercase(),
+    };
     let default = match db {
         DbKind::SqlServer => "dbo",
         // The login's own schema, which is not known here.
-        DbKind::Oracle => "",
+        DbKind::Oracle | DbKind::Postgres => "",
         _ => "main",
     };
     equal(&written.1, name) && equal(written.0.as_deref().unwrap_or(default), schema.unwrap_or("main"))
 }
 
-/// The right name, but in Oracle it would mean the login's own schema.
+/// The right name, but in Oracle it would mean the login's own schema, and in
+/// PostgreSQL the first one of the search path.
 fn bare(db: DbKind, written: &Name, name: &str) -> bool {
-    db == DbKind::Oracle && written.0.is_none() && written.1.to_lowercase() == name.to_lowercase()
+    matches!(db, DbKind::Oracle | DbKind::Postgres)
+        && written.0.is_none()
+        && written.1.to_lowercase() == name.to_lowercase()
 }
 
 /// Indexes with their own SQL, the one that holds the rows first: the
@@ -127,15 +138,23 @@ pub fn replace(
         _ => script(sql, db).len() == 1,
     };
     let word = what.word();
-    let head = head(sql, &code).filter(|h| h.what == what && one);
+    if db == DbKind::Postgres && what == ObjectKind::View && table.sql.starts_with("CREATE MATERIALIZED") {
+        return Err("A materialized view cannot be changed here. Use a query to drop it and make it again.".into());
+    }
+    let head = head(sql, &code, db).filter(|h| h.what == what && one);
     let Some(head) = head else {
         return Err(format!("Only one statement that creates this {word} can be saved here. Use a query for more."));
     };
     // An index has no schema of its own.
     let schema =
         if what == ObjectKind::Index && db == DbKind::SqlServer { Some("dbo") } else { table.schema.as_deref() };
-    if !same(db, &head.name, schema, old) {
-        let alone = what == ObjectKind::Index && db != DbKind::Oracle;
+    // Names of indexes and triggers have no schema in PostgreSQL.
+    let own = db == DbKind::Postgres && what != ObjectKind::View && head.name == (None, old.to_string());
+    if !own && !same(db, &head.name, schema, old) {
+        let alone = match db {
+            DbKind::Postgres => what != ObjectKind::View,
+            _ => what == ObjectKind::Index && db != DbKind::Oracle,
+        };
         let shown = full_name(if alone { None } else { table.schema.as_deref() }, old);
         if bare(db, &head.name, old) {
             return Err(format!("Write the schema too: {shown}."));
@@ -151,7 +170,11 @@ pub fn replace(
         return Err(format!("The {word} must stay on {}. Use a query to make another one.", table.full_name()));
     }
     let drop = |kind, name: &str| {
-        let schema = if kind == ObjectKind::Index && db != DbKind::Oracle { None } else { table.schema.clone() };
+        let schema = if kind == ObjectKind::Index && !matches!(db, DbKind::Oracle | DbKind::Postgres) {
+            None
+        } else {
+            table.schema.clone()
+        };
         drop_object(
             db,
             &ObjectInfo { kind, schema, name: name.into(), parent: table.full_name(), ..Default::default() },
@@ -175,6 +198,17 @@ pub fn replace(
         if table.triggers.iter().any(|t| what == ObjectKind::Trigger && t.name == old && t.disabled) {
             // It is enabled again otherwise.
             out.push(format!("ALTER TRIGGER {} DISABLE", db.quote_table(&full_name(table.schema.as_deref(), old))));
+        }
+        return Ok(out);
+    }
+    if db == DbKind::Postgres && what == ObjectKind::View {
+        // Keeps the rights and triggers.
+        return Ok(vec![format!("{}CREATE OR REPLACE{}", &sql[..head.verb.start], &sql[head.verb.end..])]);
+    }
+    if db == DbKind::Postgres {
+        let mut out = vec![drop(what, old), sql.to_string()];
+        if table.triggers.iter().any(|t| t.name == old && t.disabled) {
+            out.push(format!("ALTER TABLE {} DISABLE TRIGGER {}", db.quote_table(&table.full_name()), db.quote(old)));
         }
         return Ok(out);
     }
@@ -202,13 +236,17 @@ pub fn replace(
 /// When a trigger runs: "after insert, update".
 pub fn trigger_events(db: DbKind, sql: &str) -> String {
     let code = code(sql, db);
-    let Some(head) = head(sql, &code) else { return String::new() };
+    let Some(head) = head(sql, &code, db) else { return String::new() };
     let mut when = "before";
     let mut events = Vec::new();
     for i in head.rest..code.len() {
         let here = |w: &str| is(sql, code.get(i), w);
         let execute = is(sql, code.get(i - 1), "EXECUTE") || is(sql, code.get(i - 1), "EXEC");
-        if here("BEGIN") || (here("AS") && !execute) || (db == DbKind::Oracle && (here("DECLARE") || here("WHEN"))) {
+        if here("BEGIN")
+            || (here("AS") && !execute)
+            || (db == DbKind::Oracle && (here("DECLARE") || here("WHEN")))
+            || (db == DbKind::Postgres && (here("EXECUTE") || here("WHEN") || here("FOR")))
+        {
             break;
         } else if here("AFTER") || (here("FOR") && db == DbKind::SqlServer) {
             when = "after";
@@ -218,8 +256,8 @@ pub fn trigger_events(db: DbKind, sql: &str) -> String {
         } else if here("INSTEAD") {
             when = "instead of";
         }
-        for e in ["insert", "update", "delete"] {
-            if here(e) && !events.contains(&e) {
+        for e in ["insert", "update", "delete", "truncate"] {
+            if (e != "truncate" || db == DbKind::Postgres) && here(e) && !events.contains(&e) {
                 events.push(e);
             }
         }
@@ -286,6 +324,29 @@ mod tests {
         assert_eq!(replace(k, &t, ix, sql).unwrap(), ["DROP INDEX [ix] ON [s].[t]", sql]);
         assert!(replace(k, &t, ix, &format!("{sql}; DELETE FROM s.t")).is_err());
         assert!(replace(k, &t, ix, "CREATE INDEX ix ON t (a)").is_err());
+    }
+
+    #[test]
+    fn on_postgres() {
+        let k = DbKind::Postgres;
+        let v = table(ObjectKind::View, Some("public"), "Top");
+        assert_eq!(
+            replace(k, &v, None, "create view public.\"Top\" as select 1;").unwrap(),
+            ["CREATE OR REPLACE view public.\"Top\" as select 1;"]
+        );
+        for bad in ["create view public.top as select 1", "create view \"Top\" as select 1", "select 1"] {
+            assert!(replace(k, &v, None, bad).is_err(), "{bad}");
+        }
+        let t = table(ObjectKind::Table, Some("s"), "t");
+        let sql = "CREATE TRIGGER tr BEFORE INSERT OR TRUNCATE ON s.t FOR EACH STATEMENT EXECUTE FUNCTION f()";
+        assert_eq!(
+            replace(k, &t, Some((ObjectKind::Trigger, "tr")), sql).unwrap(),
+            ["DROP TRIGGER \"tr\" ON \"s\".\"t\"", sql, "ALTER TABLE \"s\".\"t\" DISABLE TRIGGER \"tr\""]
+        );
+        assert_eq!(trigger_events(k, sql), "before insert, truncate");
+        let sql = "CREATE UNIQUE INDEX ix ON ONLY s.t USING btree (a)";
+        assert_eq!(replace(k, &t, Some((ObjectKind::Index, "ix")), sql).unwrap(), ["DROP INDEX \"s\".\"ix\"", sql]);
+        assert!(replace(k, &t, Some((ObjectKind::Index, "ix")), "CREATE INDEX ix ON t (a)").is_err());
     }
 
     #[test]

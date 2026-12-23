@@ -2,7 +2,7 @@
 //! clause words alone on their line, their content indented below.
 
 use super::Unchanged;
-use super::batch::{batches, has_blocks};
+use super::batch::{Batch, batches, has_blocks};
 use super::minimize::can_touch;
 use super::split::{Verb, statements};
 use super::token::{Token, TokenKind, tokenize, unquote};
@@ -151,7 +151,7 @@ impl Default for FormatOptions {
 
 /// Formats the text, or says why it was left alone.
 pub fn format(sql: &str, kind: DbKind, options: &FormatOptions) -> Result<String, Unchanged> {
-    if !matches!(kind, DbKind::SqlServer | DbKind::Oracle) {
+    if !matches!(kind, DbKind::SqlServer | DbKind::Oracle | DbKind::Postgres) {
         return format_text(sql, kind, options);
     }
     by_batch(sql, kind, |text| {
@@ -171,7 +171,7 @@ pub(super) fn by_batch(
     kind: DbKind,
     rewrite: impl Fn(&str) -> Result<String, Unchanged>,
 ) -> Result<String, Unchanged> {
-    let all = batches(sql, kind);
+    let all = if kind == DbKind::Postgres { units(sql) } else { batches(sql, kind) };
     if all.is_empty() {
         return Ok(sql.to_string());
     }
@@ -206,6 +206,34 @@ pub(super) fn by_batch(
         Some(e) if !changed => Err(e),
         _ => Ok(out),
     }
+}
+
+/// PostgreSQL has no batches; its functions and triggers stand apart from the
+/// statements between them.
+fn units(sql: &str) -> Vec<Batch> {
+    let kind = DbKind::Postgres;
+    let code: Vec<Token> = tokenize(sql, kind).into_iter().filter(Token::is_code).collect();
+    let mut out: Vec<(Batch, bool)> = Vec::new();
+    for p in statements(sql, &code, true, kind) {
+        let unit = matches!(p.verb, Verb::Routine | Verb::CreateTrigger);
+        let range = code[p.range.start].start..code[p.range.end - 1].end;
+        match out.last_mut() {
+            Some((last, false)) if !unit => last.range.end = range.end,
+            _ => out.push((Batch { range, times: 1 }, unit)),
+        }
+    }
+    // Comments belong to what follows them.
+    let mut end = 0;
+    for (b, unit) in &mut out {
+        if !*unit {
+            b.range.start = end;
+        }
+        end = b.range.end;
+    }
+    if let Some((b, false)) = out.last_mut() {
+        b.range.end = sql.len();
+    }
+    out.into_iter().map(|b| b.0).collect()
 }
 
 fn format_text(sql: &str, kind: DbKind, options: &FormatOptions) -> Result<String, Unchanged> {
@@ -290,6 +318,7 @@ fn prepare(sql: &str, kind: DbKind, o: &FormatOptions) -> Vec<Tok> {
         let before = out.last();
         let operand_before = before.is_some_and(|b| match b.kind {
             TokenKind::Operator => b.star,
+            TokenKind::Close => true,
             TokenKind::Open | TokenKind::Comma | TokenKind::Dot | TokenKind::Semicolon => false,
             TokenKind::Word => b.role != Role::Keyword || matches!(b.word.as_str(), "END" | "NULL" | "TRUE" | "FALSE"),
             _ => true,
@@ -329,6 +358,8 @@ fn wants_space(a: &Tok, b: &Tok, brackets: bool, commas: bool, operators: bool) 
     match (a.kind, b.kind) {
         (_, Comma | Semicolon | Dot) | (Dot, _) => false,
         (Open, Close) => false,
+        // Arrays of PostgreSQL.
+        (_, Open) if b.text == "[" => false,
         (Open, _) | (_, Close) => brackets,
         (Comma, _) => commas,
         _ if a.sign || a.text == "::" || b.text == "::" => false,

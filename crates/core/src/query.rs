@@ -3,7 +3,7 @@
 use crate::dialect::DbKind;
 use crate::filter::Filter;
 use crate::schema::{ColumnInfo, Identity, TableInfo};
-use crate::value::{BIG, Value};
+use crate::value::{Affinity, BIG, Value};
 use std::sync::Arc;
 
 /// SQL with the values for its parameters.
@@ -35,14 +35,106 @@ pub(crate) fn is_long(kind: DbKind, c: &ColumnInfo) -> bool {
     if kind == DbKind::Oracle {
         return matches!(c.base_type().as_str(), "clob" | "nclob" | "blob");
     }
+    if kind == DbKind::Postgres {
+        return !is_short(c);
+    }
     matches!(c.base_type().as_str(), "text" | "ntext" | "image" | "xml" | "json")
         || c.type_name.to_lowercase().ends_with("(max)")
+}
+
+/// PostgreSQL types whose values are never very long. Everything else may be:
+/// text, JSON, arrays, and the types of extensions.
+fn is_short(c: &ColumnInfo) -> bool {
+    let base = c.base_type();
+    let limit = || c.type_name.split_once('(')?.1.trim_end_matches(')').parse::<usize>().ok();
+    match base.as_str() {
+        "smallint" | "integer" | "bigint" | "oid" | "numeric" | "real" | "double precision" | "money" | "boolean"
+        | "date" | "time" | "timetz" | "timestamp" | "timestamptz" | "interval" | "uuid" | "inet" | "cidr"
+        | "macaddr" | "macaddr8" | "point" | "name" | "\"char\"" | "xid" | "cid" | "tid" | "pg_lsn" => true,
+        // A character has four bytes at most.
+        "varchar" | "char" => limit().is_some_and(|n| n * 4 <= BIG),
+        // Also under a name of its own (domains).
+        _ => c.affinity.is_number(),
+    }
+}
+
+/// The length of a value of such a type, in bytes.
+pub(crate) fn postgres_length(c: &ColumnInfo) -> String {
+    let name = DbKind::Postgres.quote(&c.name);
+    match c.base_type().as_str() {
+        _ if c.affinity == Affinity::Binary => format!("octet_length({name})"),
+        "text" | "varchar" => format!("octet_length({name})"),
+        _ => format!("octet_length({name}::text)"),
+    }
+}
+
+/// The parameter to compare a column with. PostgreSQL finds out its type,
+/// except for those made of several columns.
+pub(crate) fn postgres_parameter(c: &ColumnInfo, p: String) -> String {
+    let base = c.base_type();
+    let known = is_short(c) || c.affinity != Affinity::Text || matches!(base.as_str(), "text" | "varchar" | "char");
+    if known || c.type_name.contains('(') { p } else { format!("{p}::{}", c.type_name) }
+}
+
+/// PostgreSQL types that cannot be sorted, and most not compared.
+pub(crate) fn no_order(c: &ColumnInfo) -> bool {
+    let base = c.base_type();
+    matches!(
+        base.trim_end_matches("[]"),
+        "json"
+            | "xml"
+            | "point"
+            | "line"
+            | "lseg"
+            | "box"
+            | "path"
+            | "polygon"
+            | "circle"
+            | "xid"
+            | "cid"
+            | "aclitem"
+            | "jsonpath"
+            | "refcursor"
+    )
+}
+
+/// A filter for PostgreSQL, which finds the type of a parameter by what it is
+/// compared with.
+fn postgres_filter(c: &ColumnInfo, filter: &Filter, params: &mut Vec<Value>) -> String {
+    let kind = DbKind::Postgres;
+    let name = kind.quote(&c.name);
+    let mut param = |v: Value| {
+        params.push(v);
+        kind.param(params.len())
+    };
+    match filter {
+        Filter::Null => format!("{name} IS NULL"),
+        Filter::NotNull => format!("{name} IS NOT NULL"),
+        Filter::Compare(op, v) => {
+            let p = param(v.clone());
+            match (c.affinity, v) {
+                // The column may be smaller than the number.
+                (Affinity::Integer, Value::Int(_)) => format!("{name} {op} {p}::bigint"),
+                (Affinity::Integer, _) => format!("{name} {op} {p}::numeric"),
+                _ if no_order(c) => format!("{name}::text {op} {p}"),
+                _ => format!("{name} {op} {}", postgres_parameter(c, p)),
+            }
+        }
+        Filter::Contains(t) => {
+            let shown = match c.affinity {
+                Affinity::Binary => format!("'0x' || encode({name}, 'hex')"),
+                _ => format!("{name}::text"),
+            };
+            let escaped = t.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_");
+            format!("{shown} ILIKE {} ESCAPE '\\'", param(Value::Text(format!("%{escaped}%"))))
+        }
+    }
 }
 
 /// The columns of a page that are followed by their length at the end of the
 /// row, so that the driver can tell a shortened value from a whole one.
 pub fn long_columns(kind: DbKind, table: &TableInfo) -> Vec<usize> {
-    if !matches!(kind, DbKind::SqlServer | DbKind::Oracle) {
+    if !matches!(kind, DbKind::SqlServer | DbKind::Oracle | DbKind::Postgres) {
         return Vec::new();
     }
     (0..table.columns.len()).filter(|&i| is_long(kind, &table.columns[i])).collect()
@@ -179,6 +271,10 @@ impl TableQuery {
                 parts.push(oracle_filter(column, filter, params));
                 continue;
             }
+            if kind == DbKind::Postgres {
+                parts.push(postgres_filter(column, filter, params));
+                continue;
+            }
             let name = readable(kind, column);
             parts.push(match filter {
                 Filter::Null => format!("{name} IS NULL"),
@@ -219,6 +315,17 @@ impl TableQuery {
             for i in long_columns(kind, &self.table) {
                 let c = &self.table.columns[i];
                 let (name, e) = (kind.quote(&c.name), readable(kind, c));
+                if kind == DbKind::Postgres {
+                    let length = postgres_length(c);
+                    let (start, whole) = match c.base_type().as_str() {
+                        _ if c.affinity == Affinity::Binary => (format!("substring({name}, 1, 128)"), name.clone()),
+                        "text" => (format!("left({name}, 128)"), name.clone()),
+                        _ => (format!("left({name}::text, 128)"), format!("{name}::text")),
+                    };
+                    cols[i] = format!("CASE WHEN {length} > {BIG} THEN {start} ELSE {whole} END AS {name}");
+                    cols.push(length);
+                    continue;
+                }
                 if kind == DbKind::Oracle {
                     let length = format!("DBMS_LOB.GETLENGTH({name})");
                     let start = format!("DBMS_LOB.SUBSTR({name}, 128, 1)");
@@ -238,9 +345,17 @@ impl TableQuery {
         }
         // A stable order, so that pages do not overlap.
         let mut order: Vec<String> = Vec::new();
+        // A name alone would mean the shortened value there.
+        let by_name = |c: &ColumnInfo| match kind {
+            DbKind::Postgres => format!("{}.{}", table_name(kind, &self.table), kind.quote(&c.name)),
+            _ => kind.quote(&c.name),
+        };
         if let Some((col, desc)) = self.sort {
             let column = &self.table.columns[col];
-            let mut by = kind.quote(&column.name);
+            let mut by = by_name(column);
+            if kind == DbKind::Postgres && no_order(column) {
+                by.push_str("::text");
+            }
             if kind == DbKind::Oracle && is_long(kind, column) {
                 by = format!("DBMS_LOB.SUBSTR({by}, 500, 1)");
             }
@@ -254,9 +369,7 @@ impl TableQuery {
                 order.push(name.clone());
             }
             Identity::Key(key) => order.extend(
-                key.iter()
-                    .filter(|k| self.sort.is_none_or(|s| s.0 != **k))
-                    .map(|&k| kind.quote(&self.table.columns[k].name)),
+                key.iter().filter(|k| self.sort.is_none_or(|s| s.0 != **k)).map(|&k| by_name(&self.table.columns[k])),
             ),
             Identity::None(_) => {}
         }
@@ -324,6 +437,38 @@ mod tests {
         let s = q.count(DbKind::SqlServer);
         assert!(s.sql.ends_with("WHERE CONVERT(varchar(40), [at], 121) LIKE @P1 ESCAPE '\\'"), "{}", s.sql);
         assert_eq!(s.params, vec![Value::text("%2024\\[%")]);
+    }
+
+    #[test]
+    fn postgres_types() {
+        let col = |n: &str, t: &str| {
+            let mut c = ColumnInfo { name: n.into(), type_name: t.into(), ..Default::default() };
+            c.affinity = Affinity::of_postgres_type(&c.base_type());
+            c
+        };
+        let table = TableInfo {
+            kind: ObjectKind::Table,
+            schema: Some("public".into()),
+            name: "t".into(),
+            columns: vec![col("id", "integer"), col("v", "varchar(50)"), col("n", "text"), col("j", "json")],
+            identity: Identity::Key(vec![0]),
+            indexes: vec![],
+            foreign_keys: vec![],
+            triggers: vec![],
+            sql: String::new(),
+        };
+        let k = DbKind::Postgres;
+        let mut q = TableQuery::all(Arc::new(table));
+        q.sort = Some((3, true));
+        assert_eq!(
+            q.page(k, 0, 500).sql,
+            "SELECT \"id\", \"v\", CASE WHEN octet_length(\"n\") > 65536 THEN left(\"n\", 128) ELSE \"n\" END AS \"n\", \
+             CASE WHEN octet_length(\"j\"::text) > 65536 THEN left(\"j\"::text, 128) ELSE \"j\"::text END AS \"j\", \
+             octet_length(\"n\"), octet_length(\"j\"::text) FROM \"public\".\"t\" \
+             ORDER BY \"public\".\"t\".\"j\"::text DESC, \"public\".\"t\".\"id\" LIMIT 500 OFFSET 0"
+        );
+        q.filters = vec![(0, Filter::Compare(">", Value::Int(5))), (3, Filter::Contains("a_".into()))];
+        assert!(q.count(k).sql.ends_with("WHERE \"id\" > $1::bigint AND \"j\"::text ILIKE $2 ESCAPE '\\'"));
     }
 
     #[test]

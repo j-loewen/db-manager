@@ -168,6 +168,8 @@ component Properties inherits VerticalLayout {
     alignment: start;
     property <bool> file: ConnectState.kind == 0;
     property <bool> oracle: ConnectState.kind == 2;
+    // Only SQL Server knows Windows users too.
+    property <bool> with-user: ConnectState.kind != 1 || ConnectState.login == 0;
     property <int> focus-request: ConnectState.focus-request;
     property <bool> focus-first: ConnectState.items.length == 0 || ConnectState.editing;
     Row {
@@ -201,7 +203,7 @@ component Properties inherits VerticalLayout {
         label: "Server";
         Input {
             text <=> ConnectState.server;
-            placeholder: oracle ? "host or host:port; the usual port is 1521" : "host, host,port or host\\instance";
+            placeholder: oracle ? "host or host:port; the usual port is 1521" : ConnectState.kind == 3 ? "host or host:port; the usual port is 5432" : "host, host,port or host\\instance";
             property <int> wanted: focus-request;
             changed wanted => { self.focus(); }
             init => { if (focus-first) { self.focus(); } }
@@ -211,7 +213,7 @@ component Properties inherits VerticalLayout {
         label: "Service";
         Input { text <=> ConnectState.database; placeholder: "service name or SID, such as ORCLPDB1"; }
     }
-    if !file && !oracle: Row {
+    if ConnectState.kind == 1: Row {
         label: "Sign in with";
         ComboBox {
             height: 30px;
@@ -219,11 +221,11 @@ component Properties inherits VerticalLayout {
             current-index <=> ConnectState.login;
         }
     }
-    if !file && (oracle || ConnectState.login == 0): Row {
+    if !file && with-user: Row {
         label: "User";
         Input { text <=> ConnectState.user; }
     }
-    if !file && (oracle || ConnectState.login == 0): Password { }
+    if !file && with-user: Password { }
     if !file && !oracle: Row {
         label: "Database";
         Input { text <=> ConnectState.database; placeholder: "empty: all databases of the server"; }
@@ -265,12 +267,12 @@ component FromString inherits VerticalLayout {
         }
     }
     Text {
-        text: ConnectState.note != "" ? ConnectState.note : "Paste a connection string (ADO.NET, ODBC, JDBC, a URL, or user/password@host:1521/service for Oracle), or the path of a file. The fields under Properties are filled from it.";
+        text: ConnectState.note != "" ? ConnectState.note : "Paste a connection string (ADO.NET, ODBC, JDBC, a URL, host=… dbname=… for PostgreSQL, or user/password@host:1521/service for Oracle), or the path of a file. The fields under Properties are filled from it.";
         color: ConnectState.note != "" ? Theme.warning : Theme.text-secondary;
         font-size: 11px;
         wrap: word-wrap;
     }
-    if ConnectState.kind == 2 || (ConnectState.kind != 0 && ConnectState.login == 0): Password { }
+    if ConnectState.kind != 0 && (ConnectState.kind != 1 || ConnectState.login == 0): Password { }
     Row {
         label: "Name";
         Input { text <=> ConnectState.name; placeholder: "as shown in the tree"; }

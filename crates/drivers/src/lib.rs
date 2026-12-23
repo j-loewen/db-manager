@@ -4,6 +4,7 @@
 
 pub mod mssql;
 pub mod oracle;
+pub mod postgres;
 pub mod sqlite;
 
 use async_trait::async_trait;
@@ -132,9 +133,21 @@ pub trait Session: Send + Sync {
     fn cancel(&self);
 }
 
+/// Host and port of a server, `usual` without a port.
+fn address(server: &str, usual: u16) -> (String, u16) {
+    let server = server.trim();
+    let split = server.rsplit_once([':', ',']).and_then(|(h, p)| Some((h, p.trim().parse().ok()?)));
+    let (host, port) = match split {
+        // An IPv6 address without a port has colons too.
+        Some((h, p)) if !h.contains(':') || h.ends_with(']') => (h, p),
+        _ => (server, usual),
+    };
+    (host.trim().trim_start_matches('[').trim_end_matches(']').to_string(), port)
+}
+
 /// Whether there is a driver for it.
 pub fn supported(kind: DbKind) -> bool {
-    matches!(kind, DbKind::Sqlite | DbKind::SqlServer | DbKind::Oracle)
+    matches!(kind, DbKind::Sqlite | DbKind::SqlServer | DbKind::Oracle | DbKind::Postgres)
 }
 
 /// Opens a connection.
@@ -143,6 +156,7 @@ pub async fn connect(connection: &Connection) -> Result<Arc<dyn Session>> {
         DbKind::Sqlite => Ok(Arc::new(sqlite::SqliteSession::open(connection, false).await?)),
         DbKind::SqlServer => Ok(Arc::new(mssql::MssqlSession::open(connection).await?)),
         DbKind::Oracle => Ok(Arc::new(oracle::OracleSession::open(connection).await?)),
+        DbKind::Postgres => Ok(Arc::new(postgres::PostgresSession::open(connection).await?)),
         other => Err(DbError::new(format!("{} is not supported yet.", other.label()))),
     }
 }
@@ -152,5 +166,19 @@ pub async fn create(connection: &Connection) -> Result<Arc<dyn Session>> {
     match connection.kind {
         DbKind::Sqlite => Ok(Arc::new(sqlite::SqliteSession::open(connection, true).await?)),
         other => Err(DbError::new(format!("{} databases cannot be created here.", other.label()))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::address;
+
+    #[test]
+    fn addresses() {
+        assert_eq!(address("box", 1521), ("box".into(), 1521));
+        assert_eq!(address("box:1522", 1521), ("box".into(), 1522));
+        assert_eq!(address("box,1522", 1521), ("box".into(), 1522));
+        assert_eq!(address("fe80::1", 5432), ("fe80::1".into(), 5432));
+        assert_eq!(address("[fe80::1]:1522", 5432), ("fe80::1".into(), 1522));
     }
 }

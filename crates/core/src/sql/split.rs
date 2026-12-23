@@ -47,6 +47,7 @@ pub fn statements(sql: &str, code: &[Token], loose: bool, db: DbKind) -> Vec<Pie
     // INSERT without its VALUES or SELECT yet.
     let mut needs_rows = false;
     let plsql = db == DbKind::Oracle;
+    let postgres = db == DbKind::Postgres;
     // In PL/SQL: open blocks, and whether the last one was just closed.
     let (mut open, mut ended) = (0usize, false);
     let slash = |i: usize| plsql && code.get(i).is_some_and(|t| is_slash(sql, t));
@@ -90,8 +91,16 @@ pub fn statements(sql: &str, code: &[Token], loose: bool, db: DbKind) -> Vec<Pie
                 ended = false;
             }
             continue;
-        } else if verb == Verb::Routine {
+        } else if verb == Verb::Routine && !postgres {
             continue;
+        } else if verb == Verb::Routine {
+            // BEGIN ATOMIC … END; any other body is a text.
+            match word(i).as_str() {
+                "BEGIN" if word(i + 1) == "ATOMIC" => blocks = Some(1),
+                "CASE" => blocks = blocks.map(|b| b + 1),
+                "END" => blocks = blocks.map(|b| b.saturating_sub(1)),
+                _ => {}
+            }
         } else if verb == Verb::CreateTrigger {
             match word(i).as_str() {
                 "BEGIN" => blocks = Some(blocks.unwrap_or(0) + 1),
@@ -119,7 +128,9 @@ pub fn statements(sql: &str, code: &[Token], loose: bool, db: DbKind) -> Vec<Pie
                 needs_rows = w == "INSERT" || w == "REPLACE";
             }
         }
-        if token.kind == TokenKind::Semicolon && (verb != Verb::CreateTrigger || blocks.is_none_or(|b| b == 0)) {
+        let inside = matches!(verb, Verb::CreateTrigger | Verb::Routine) && blocks.is_some_and(|b| b > 0);
+        // CREATE RULE … DO (a; b)
+        if token.kind == TokenKind::Semicolon && !inside && !(postgres && depth > 0) {
             out.push(Piece { range: start..i + 1, verb });
             start = i + 1;
         }
@@ -467,5 +478,19 @@ mod tests {
         assert_eq!(w("UPDATE t SET a = 1 WHERE b"), None);
         assert_eq!(w("INSERT INTO t VALUES (1) ON CONFLICT DO UPDATE SET a = 1"), None);
         assert_eq!(w("drop table t"), Some(Warning::Drop));
+    }
+
+    #[test]
+    fn postgres() {
+        let s = |sql: &'static str| -> Vec<&str> {
+            script(sql, DbKind::Postgres).into_iter().map(|s| &sql[s.range]).collect()
+        };
+        assert_eq!(s("create function f() returns int as $$ begin; end $$ language plpgsql; select ';';").len(), 2);
+        let atomic = "create function f() returns int begin atomic select case when true then 1 end; select 2; end";
+        assert_eq!(
+            s("create function f() returns int begin atomic select case when true then 1 end; select 2; end; select 3"),
+            [atomic, "select 3"]
+        );
+        assert_eq!(s("create rule r as on insert to t do also (select 1; select 2); do $$ begin end $$").len(), 2);
     }
 }

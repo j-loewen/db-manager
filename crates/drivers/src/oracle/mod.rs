@@ -5,7 +5,7 @@ mod describe;
 mod relay;
 mod values;
 
-use crate::{ApplyError, Capabilities, DbError, Outcome, Result, ScriptOutcome, Session};
+use crate::{ApplyError, Capabilities, DbError, Outcome, Result, ScriptOutcome, Session, address};
 use async_trait::async_trait;
 use dbm_core::edits::{Origin, Row};
 use dbm_core::export::{ORACLE_FORMATS, RowSink};
@@ -77,18 +77,6 @@ pub struct OracleSession {
     worker: Mutex<(Sender<Job>, Arc<Control>)>,
 }
 
-/// Host and port.
-fn address(server: &str) -> (String, u16) {
-    let server = server.trim();
-    let split = server.rsplit_once([':', ',']).and_then(|(h, p)| Some((h, p.trim().parse().ok()?)));
-    let (host, port) = match split {
-        // An IPv6 address without a port has colons too.
-        Some((h, p)) if !h.contains(':') || h.ends_with(']') => (h, p),
-        _ => (server, 1521),
-    };
-    (host.trim().trim_start_matches('[').trim_end_matches(']').to_string(), port)
-}
-
 /// Opens a connection to the service, or to the SID of this name.
 fn open(c: &Connection) -> Result<(oracledb::Connection, Relay)> {
     if c.needs_password() {
@@ -101,7 +89,7 @@ fn open(c: &Connection) -> Result<(oracledb::Connection, Relay)> {
     if service.contains(['(', ')', '=', '"']) {
         return Err(DbError::new(format!("{service} is not a service name.")));
     }
-    let (host, port) = address(&c.server);
+    let (host, port) = address(&c.server, 1521);
     let unknown = |e: std::io::Error| DbError::new(format!("The server {host} was not found: {e}"));
     let all: Vec<_> = (host.as_str(), port).to_socket_addrs().map_err(unknown)?.collect();
     let connect = |by: &str| -> Result<std::result::Result<(oracledb::Connection, Relay), oracledb::Error>> {
@@ -815,15 +803,6 @@ impl Session for OracleSession {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn addresses() {
-        assert_eq!(address("box"), ("box".into(), 1521));
-        assert_eq!(address("box:1522"), ("box".into(), 1522));
-        assert_eq!(address("box,1522"), ("box".into(), 1522));
-        assert_eq!(address("fe80::1"), ("fe80::1".into(), 1521));
-        assert_eq!(address("[fe80::1]:1522"), ("fe80::1".into(), 1522));
-    }
 
     #[test]
     fn lines() {

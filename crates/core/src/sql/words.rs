@@ -342,10 +342,117 @@ const ORACLE_RESERVED: &[&str] = &[
     "WITH",
 ];
 
+/// What `pg_get_keywords()` calls reserved, also where a function or type may
+/// have the name.
+const POSTGRES_RESERVED: &[&str] = &[
+    "ALL",
+    "ANALYSE",
+    "ANALYZE",
+    "AND",
+    "ANY",
+    "ARRAY",
+    "AS",
+    "ASC",
+    "ASYMMETRIC",
+    "AUTHORIZATION",
+    "BINARY",
+    "BOTH",
+    "CASE",
+    "CAST",
+    "CHECK",
+    "COLLATE",
+    "COLLATION",
+    "COLUMN",
+    "CONCURRENTLY",
+    "CONSTRAINT",
+    "CREATE",
+    "CROSS",
+    "CURRENT_CATALOG",
+    "CURRENT_DATE",
+    "CURRENT_ROLE",
+    "CURRENT_SCHEMA",
+    "CURRENT_TIME",
+    "CURRENT_TIMESTAMP",
+    "CURRENT_USER",
+    "DEFAULT",
+    "DEFERRABLE",
+    "DESC",
+    "DISTINCT",
+    "DO",
+    "ELSE",
+    "END",
+    "EXCEPT",
+    "FALSE",
+    "FETCH",
+    "FOR",
+    "FOREIGN",
+    "FREEZE",
+    "FROM",
+    "FULL",
+    "GRANT",
+    "GROUP",
+    "HAVING",
+    "ILIKE",
+    "IN",
+    "INITIALLY",
+    "INNER",
+    "INTERSECT",
+    "INTO",
+    "IS",
+    "ISNULL",
+    "JOIN",
+    "LATERAL",
+    "LEADING",
+    "LEFT",
+    "LIKE",
+    "LIMIT",
+    "LOCALTIME",
+    "LOCALTIMESTAMP",
+    "NATURAL",
+    "NOT",
+    "NOTNULL",
+    "NULL",
+    "OFFSET",
+    "ON",
+    "ONLY",
+    "OR",
+    "ORDER",
+    "OUTER",
+    "OVERLAPS",
+    "PLACING",
+    "PRIMARY",
+    "REFERENCES",
+    "RETURNING",
+    "RIGHT",
+    "SELECT",
+    "SESSION_USER",
+    "SIMILAR",
+    "SOME",
+    "SYMMETRIC",
+    "SYSTEM_USER",
+    "TABLE",
+    "TABLESAMPLE",
+    "THEN",
+    "TO",
+    "TRAILING",
+    "TRUE",
+    "UNION",
+    "UNIQUE",
+    "USER",
+    "USING",
+    "VARIADIC",
+    "VERBOSE",
+    "WHEN",
+    "WHERE",
+    "WINDOW",
+    "WITH",
+];
+
 pub fn is_reserved_in(word: &str, kind: DbKind) -> bool {
     let more = match kind {
         DbKind::SqlServer => TSQL_RESERVED,
         DbKind::Oracle => ORACLE_RESERVED,
+        DbKind::Postgres => POSTGRES_RESERVED,
         _ => &[],
     };
     is_reserved(word) || more.iter().any(|r| r.eq_ignore_ascii_case(word))
@@ -395,6 +502,8 @@ fn statement_roles(sql: &str, code: &[Token], verb: Verb, out: &mut [Role], kind
     // SQL Server: the bracket depth of WITH (…) or OPTION (…), and FOR XML.
     let mut hints: Option<usize> = None;
     let mut for_xml = false;
+    // PostgreSQL: the bracket depth of AS x (a integer, b text).
+    let mut typed: Option<usize> = None;
     for i in 0..code.len() {
         let prev = if i == 0 { ";" } else { at(i - 1) };
         let next = at(i + 1);
@@ -404,8 +513,27 @@ fn statement_roles(sql: &str, code: &[Token], verb: Verb, out: &mut [Role], kind
                 if tsql && hints.is_none() && matches!(prev, "WITH" | "OPTION") {
                     hints = Some(casts.len());
                 }
+                if kind == DbKind::Postgres && verb == Verb::Rows && i > 1 {
+                    let query = matches!(next, "SELECT" | "WITH" | "VALUES" | "INSERT" | "UPDATE" | "DELETE" | "(");
+                    let alias = match (at(i - 2), prev) {
+                        ("AS", p) => p != "MATERIALIZED",
+                        (")", "AS") => true,
+                        (")", _) => out[i - 1] == Role::Function,
+                        _ => false,
+                    };
+                    let word = matches!(code[i - 1].kind, TokenKind::Word | TokenKind::Quoted);
+                    if alias && word && !query {
+                        typed = Some(casts.len());
+                        if out[i - 1] == Role::Function {
+                            out[i - 1] = Role::Name;
+                        }
+                    }
+                }
             }
             TokenKind::Close => {
+                if typed == Some(casts.len()) {
+                    typed = None;
+                }
                 if hints == Some(casts.len()) {
                     hints = None;
                 }
@@ -416,8 +544,7 @@ fn statement_roles(sql: &str, code: &[Token], verb: Verb, out: &mut [Role], kind
         }
         // At the start of a column definition.
         list_item = match code[i].kind {
-            TokenKind::Open => casts.len() == 1,
-            TokenKind::Comma => casts.len() == 1,
+            TokenKind::Open | TokenKind::Comma => casts.len() == 1 || typed == Some(casts.len()),
             _ => list_item,
         };
         if matches!(code[i].kind, TokenKind::Open | TokenKind::Comma) {
@@ -436,6 +563,16 @@ fn statement_roles(sql: &str, code: &[Token], verb: Verb, out: &mut [Role], kind
         }
         if kind == DbKind::Oracle
             && let Some(role) = oracle_role(prev, w, next)
+        {
+            out[i] = role;
+            continue;
+        }
+        if typed == Some(depth) && prev != "COLLATE" {
+            out[i] = if was_item { Role::Name } else { Role::Type };
+            continue;
+        }
+        if kind == DbKind::Postgres
+            && let Some(role) = postgres_role(prev, w, next)
         {
             out[i] = role;
             continue;
@@ -526,6 +663,85 @@ fn statement_roles(sql: &str, code: &[Token], verb: Verb, out: &mut [Role], kind
             out[i] = Role::Keyword;
         }
     }
+}
+
+/// Words that PostgreSQL has beside the usual ones. A word that stays without
+/// quotes is never wrong, so in doubt it does.
+fn postgres_role(prev: &str, w: &str, next: &str) -> Option<Role> {
+    if prev == "." || next == "." {
+        return None;
+    }
+    let value = matches!(
+        w,
+        "USER"
+            | "CURRENT_USER"
+            | "SESSION_USER"
+            | "SYSTEM_USER"
+            | "CURRENT_ROLE"
+            | "CURRENT_CATALOG"
+            | "CURRENT_SCHEMA"
+            | "LOCALTIME"
+            | "LOCALTIMESTAMP"
+    );
+    if value && prev != "OVERRIDING" {
+        return Some(Role::Function);
+    }
+    if matches!(w, "LEFT" | "RIGHT") && next == "(" {
+        return Some(Role::Function);
+    }
+    if POSTGRES_RESERVED.contains(&w) {
+        return Some(Role::Keyword);
+    }
+    let of_type = match (prev, w, next) {
+        (_, "TIMESTAMP" | "TIME", "WITH" | "WITHOUT") | ("WITH" | "WITHOUT", "TIME", "ZONE") => true,
+        (_, "DOUBLE", "PRECISION") | ("DOUBLE", "PRECISION", _) => true,
+        (_, "CHARACTER" | "CHAR" | "BIT", "VARYING") | ("CHARACTER" | "CHAR" | "BIT", "VARYING", _) => true,
+        // date '2024-01-31', jsonb '{}'
+        (_, _, "'") => !is_reserved(w),
+        _ => false,
+    };
+    if of_type {
+        return Some(Role::Type);
+    }
+    let unit = |w: &str| matches!(w, "YEAR" | "MONTH" | "DAY" | "HOUR" | "MINUTE" | "SECOND");
+    // EXTRACT(epoch FROM …)
+    if prev == "(" && next == "FROM" {
+        return Some(Role::Plain);
+    }
+    let word = match (prev, w, next) {
+        ("'", w, _) | ("TO", w, _) if unit(w) => true,
+        (_, "AT", "TIME" | "LOCAL") | ("AT", "TIME" | "LOCAL", _) => true,
+        ("TIME", "ZONE", _) | (_, "WITHOUT", "TIME") => true,
+        ("WITH", "ORDINALITY" | "TIES", _) | ("EXCLUDE", "TIES" | "NO", _) | ("NO", "OTHERS", _) => true,
+        (_, "WITHIN", "GROUP") | (_, "ROWS", "FROM") => true,
+        (_, "GROUPING", "SETS") | ("GROUPING", "SETS", _) => true,
+        ("WHEN" | "NOT", "MATCHED", _) | ("BY", "SOURCE" | "TARGET", "THEN" | "AND") => true,
+        ("FOR" | "KEY", "SHARE", _) | ("FOR", "NO" | "KEY", _) | ("NO", "KEY", _) => true,
+        (_, "NOWAIT", ";" | ")") | (_, "SKIP", "LOCKED") | ("SKIP", "LOCKED", _) => true,
+        ("UPDATE" | "SHARE", "OF", _) | (_, "CURRENT", "OF") => true,
+        ("#" | "?" | "FIRST" | "NEXT", "ROW" | "ROWS", _) => true,
+        ("IS" | "NOT", "UNKNOWN" | "DOCUMENT" | "JSON" | "NORMALIZED", _) => true,
+        (_, "OVERRIDING", "SYSTEM" | "USER") | ("OVERRIDING", "SYSTEM" | "USER", _) => true,
+        ("SYSTEM" | "USER", "VALUE", _) => true,
+        // The first word of a statement.
+        (
+            ";",
+            "CALL" | "COPY" | "VACUUM" | "REVOKE" | "COMMENT" | "TRUNCATE" | "SHOW" | "RESET" | "REFRESH" | "LOCK"
+            | "REINDEX" | "CLUSTER" | "CHECKPOINT" | "DISCARD" | "LISTEN" | "NOTIFY" | "PREPARE" | "EXECUTE"
+            | "DEALLOCATE" | "DECLARE" | "CLOSE" | "MOVE",
+            _,
+        ) => true,
+        (")", "INCLUDE", "(") | (_, "LANGUAGE", "SQL" | "PLPGSQL") => true,
+        ("CREATE" | "REPLACE" | "DROP" | "ALTER" | "ON", "FUNCTION" | "PROCEDURE", _) => true,
+        (")", "RETURNS", _) | ("RETURNS", "SETOF", _) => true,
+        (_, "EXECUTE", "FUNCTION" | "PROCEDURE") | ("EXECUTE", "FUNCTION" | "PROCEDURE", _) => true,
+        ("CHECK", "OPTION", _) | (_, "CASCADED" | "LOCAL", "CHECK") => true,
+        (_, "IF", "NOT" | "EXISTS") | (")", "REPEATABLE", "(") => true,
+        (_, "CASCADE" | "RESTRICT", ";" | ",") => true,
+        (_, "OPERATOR", "(") => true,
+        _ => false,
+    };
+    word.then_some(Role::Keyword)
 }
 
 /// Words that Oracle has beside the usual ones. In quotes they would be

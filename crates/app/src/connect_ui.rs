@@ -193,7 +193,7 @@ fn entered(a: &App) -> Connection {
         c.server = text(s.get_server());
         c.database = text(s.get_database());
         c.trust_certificate = kind != DbKind::Oracle && s.get_trust();
-        c.windows_login = kind != DbKind::Oracle && s.get_login() == 1;
+        c.windows_login = kind == DbKind::SqlServer && s.get_login() == 1;
         if !c.windows_login {
             c.user = text(s.get_user());
             c.password = s.get_password().into();

@@ -1,8 +1,8 @@
 # DB Manager
 
 A fast, simple desktop app to browse, query and edit databases. Written in
-Rust with [Slint](https://slint.dev). Runs on Windows; SQLite, SQL Server
-and Oracle are supported now. PostgreSQL and MySQL are planned, in that order.
+Rust with [Slint](https://slint.dev). Runs on Windows; SQLite, SQL Server,
+Oracle and PostgreSQL are supported now. MySQL is planned.
 
 ## What it does
 
@@ -18,6 +18,8 @@ and Oracle are supported now. PostgreSQL and MySQL are planned, in that order.
   Windows Credential Manager, never in a file.
 - **Oracle:** 12c or later, without any Oracle client software. Tables, views,
   procedures, functions and packages of all schemas that the login may see.
+- **PostgreSQL:** 12 or later. The tree lists all databases of the server, or only
+  one if you name it, with tables, views, procedures and functions of all schemas.
 - **Indexes and triggers** are listed below their table in the tree.
   Each opens on a page of its own.
 - **SQL on every structure page:** the SQL is at the top. For views, indexes and
@@ -77,6 +79,16 @@ and Oracle are supported now. PostgreSQL and MySQL are planned, in that order.
   Rust, which is used here, is still a beta version.
 - Oracle: in a query, times with a time zone are shown in UTC, and XMLTYPE columns need
   `XMLSERIALIZE`. In tables both are shown as they are.
+- PostgreSQL: the connection is encrypted when the server offers it, and unencrypted
+  when it does not. An encrypted one needs a certificate that Windows knows, or "Trust
+  the server's certificate". Kerberos and client certificates are not supported.
+- PostgreSQL: after an error inside `BEGIN`, the server refuses everything until
+  *Rollback*. *Commit* then takes everything back too, and says so.
+- PostgreSQL: a table without a key can still be edited, by the address of its rows
+  (`ctid`). Partitioned tables need a key for that.
+- PostgreSQL: saving an index or a trigger drops it and makes it again, in one
+  transaction. For a view the server allows new columns only at the end.
+- PostgreSQL: `COPY … FROM STDIN` and `\` commands belong to `psql` and do not work here.
 - The formatter leaves procedures and SQL with `IF`, `WHILE` or `BEGIN` as
   they are, and says so.
 - The formatter leaves double-quoted names as they are, because SQLite may
@@ -108,6 +120,14 @@ The same for Oracle; the tests make their tables in the schema of the user:
 ```
 DB_MANAGER_TEST_ORACLE='host:1521/service|user|password'
 ```
+
+For PostgreSQL each test makes a schema that begins with `t_`:
+
+```
+DB_MANAGER_TEST_POSTGRES='host:5432|user|password|database'
+```
+
+A fifth part, `|trust`, accepts any certificate.
 
 | Crate | |
 |---|---|

@@ -84,7 +84,9 @@ impl Connection {
     }
 
     pub fn needs_password(&self) -> bool {
-        self.kind.is_server() && !self.windows_login && self.password.is_empty()
+        // PostgreSQL can let someone in without one, and says when not.
+        let may_go_without = self.windows_login || self.kind == DbKind::Postgres;
+        self.kind.is_server() && !may_go_without && self.password.is_empty()
     }
 }
 

@@ -1,8 +1,8 @@
 use crate::value::{Value, hex, real};
 use serde::{Deserialize, Serialize};
 
-/// The database types DB Manager knows. SQLite, SQL Server and Oracle have a
-/// driver; the others are here because the SQL tools already tell them apart.
+/// The database types DB Manager knows. All but
+/// MySQL have a driver; the SQL tools already know that one too.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum DbKind {
     #[default]
@@ -78,18 +78,23 @@ impl DbKind {
     }
 
     /// A name typed into a dialog, as the database keeps it: Oracle has
-    /// ORDERS for orders, unless it stands in quotes.
+    /// ORDERS for orders and PostgreSQL orders for Orders, unless it stands
+    /// in quotes.
     pub fn stored_name(self, typed: &str) -> String {
         let typed = typed.trim();
-        if self != DbKind::Oracle {
+        if self.fold() == Fold::No {
             return typed.to_string();
         }
         if typed.len() > 2 && typed.starts_with('"') && typed.ends_with('"') {
             return typed[1..typed.len() - 1].to_string();
         }
-        let plain = typed.starts_with(char::is_alphabetic)
+        let plain = typed.starts_with(|c: char| c.is_alphabetic() || c == '_')
             && typed.chars().all(|c| c.is_alphanumeric() || matches!(c, '_' | '$' | '#' | '.'));
-        if plain { typed.to_uppercase() } else { typed.to_string() }
+        match self.fold() {
+            Fold::Upper if plain => typed.to_uppercase(),
+            Fold::Lower if plain => typed.to_lowercase(),
+            _ => typed.to_string(),
+        }
     }
 
     /// A table as [`crate::schema::full_name`] writes it, in quotes.
@@ -126,6 +131,18 @@ impl DbKind {
                 }
                 r => format!("{}d", real(*r)),
             },
+            Value::Real(r) if self == DbKind::Postgres && !r.is_finite() => {
+                format!(
+                    "'{}'::float8",
+                    if r.is_nan() {
+                        "NaN"
+                    } else if *r > 0.0 {
+                        "Infinity"
+                    } else {
+                        "-Infinity"
+                    }
+                )
+            }
             Value::Real(r) if r.is_infinite() => if *r > 0.0 { "9e999" } else { "-9e999" }.into(),
             Value::Real(r) if r.is_nan() => "NULL".into(),
             Value::Real(r) => real(*r),
@@ -200,7 +217,23 @@ impl DbKind {
                 "RAW(16)",
                 "BLOB",
             ],
-            _ => &[],
+            DbKind::Postgres => &[
+                "integer",
+                "bigint",
+                "serial",
+                "text",
+                "varchar(100)",
+                "numeric(18,2)",
+                "double precision",
+                "boolean",
+                "date",
+                "timestamp",
+                "timestamptz",
+                "uuid",
+                "jsonb",
+                "bytea",
+            ],
+            DbKind::MySql => &[],
         }
     }
 
@@ -209,6 +242,7 @@ impl DbKind {
         match self {
             DbKind::Sqlite => ("INTEGER", "TEXT"),
             DbKind::Oracle => ("NUMBER", "VARCHAR2(100 CHAR)"),
+            DbKind::Postgres => ("integer", "text"),
             _ => ("int", "nvarchar(100)"),
         }
     }
@@ -228,6 +262,9 @@ mod tests {
         assert_eq!(DbKind::Oracle.stored_name("\"Orders\""), "Orders");
         assert_eq!(DbKind::Oracle.stored_name("Order Lines"), "Order Lines");
         assert_eq!(DbKind::Oracle.literal(&Value::Real(1e300)), "1.0e300d");
+        assert_eq!(DbKind::Postgres.stored_name("Orders"), "orders");
+        assert_eq!(DbKind::Postgres.stored_name("\"Orders\""), "Orders");
+        assert_eq!(DbKind::Postgres.literal(&Value::Real(f64::NEG_INFINITY)), "'-Infinity'::float8");
         let long = DbKind::Oracle.literal(&Value::text("ä'".repeat(2000)));
         assert_eq!(long.matches("TO_CLOB('").count(), 2);
         assert_eq!(long.matches("''").count(), 2000);

@@ -192,6 +192,17 @@ impl Affinity {
         }
     }
 
+    /// By the type's name, without length: `integer`, `numeric`.
+    pub fn of_postgres_type(base: &str) -> Affinity {
+        match base {
+            "smallint" | "integer" | "bigint" | "oid" => Affinity::Integer,
+            "numeric" => Affinity::Decimal,
+            "real" | "double precision" => Affinity::Real,
+            "bytea" => Affinity::Binary,
+            _ => Affinity::Text,
+        }
+    }
+
     pub fn is_number(self) -> bool {
         matches!(self, Affinity::Integer | Affinity::Real | Affinity::Numeric | Affinity::Decimal)
     }

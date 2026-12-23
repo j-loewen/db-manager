@@ -147,6 +147,9 @@ struct Sql<W> {
 
 impl<W: Write + Send> RowSink for Sql<W> {
     fn columns(&mut self, names: &[String]) -> io::Result<()> {
+        if self.kind == DbKind::Postgres {
+            writeln!(self.out, "SET standard_conforming_strings = on;")?;
+        }
         if self.kind == DbKind::Oracle {
             // Dates are written as text; this says how to read them.
             writeln!(self.out, "ALTER SESSION SET {ORACLE_FORMATS};")?;

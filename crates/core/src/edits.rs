@@ -3,7 +3,7 @@
 use crate::dialect::DbKind;
 use crate::query::{Statement, table_name};
 use crate::schema::{ColumnInfo, Identity, TableInfo};
-use crate::value::Value;
+use crate::value::{Affinity, Value};
 use std::collections::{BTreeMap, HashMap};
 
 /// A row as read: the hidden row number (if the table is identified by it)
@@ -151,7 +151,11 @@ impl Edits {
                     format!("{} = {}", kind.quote(&column.name), new_value(kind, column, v, &mut params, preview))
                 })
                 .collect();
-            let changed: Vec<usize> = edit.set.keys().copied().collect();
+            let mut changed: Vec<usize> = edit.set.keys().copied().collect();
+            // Another row may have the address by now.
+            if kind == DbKind::Postgres && matches!(table.identity, Identity::RowId(_)) {
+                changed = (0..table.columns.len()).collect();
+            }
             let cond = condition(kind, table, &edit.original, &changed, &mut params, preview);
             let sql = format!("UPDATE {name} SET {} WHERE {cond}", set.join(", "));
             out.push((Origin::Row(key.clone()), Statement { sql, params }));
@@ -263,6 +267,25 @@ fn same_oracle(
     })
 }
 
+/// `column = value` for PostgreSQL. What has no = or a lenient one is
+/// compared as text.
+fn same_postgres(name: &str, column: &ColumnInfo, p: &str, key: bool, preview: bool) -> String {
+    match column.base_type().as_str() {
+        // A number in the SQL would be compared as a double.
+        "real" if preview => format!("{name} = {p}::real"),
+        _ if key => format!("{name} = {}", crate::query::postgres_parameter(column, p.to_string())),
+        _ if column.affinity.is_number() || column.affinity == Affinity::Binary => format!("{name} = {p}"),
+        // As text they have a length that is not shown.
+        "inet" | "cidr" => format!("{name} = {p}"),
+        // Whatever the column's collation.
+        "text" | "varchar" if !preview => format!("{name} = {p} COLLATE \"C\""),
+        "text" | "varchar" | "char" | "boolean" | "date" | "time" | "timetz" | "timestamp" | "timestamptz" | "uuid" => {
+            format!("{name} = {p}")
+        }
+        _ => format!("{name}::text = {p}"),
+    }
+}
+
 /// `column = value` for SQL Server, by the column's type; None for types that
 /// cannot be compared.
 fn same_sqlserver(name: &str, column: &ColumnInfo, value: &Value, p: &str, key: bool, preview: bool) -> Option<String> {
@@ -318,7 +341,17 @@ fn condition(
                 params.push(Value::Int(*len as i64));
                 parts.push(format!("DBMS_LOB.GETLENGTH({name}) = {}", kind.param(params.len())));
             }
+            Value::Big { len, .. } if kind == DbKind::Postgres && crate::query::is_long(kind, &table.columns[col]) => {
+                params.push(Value::Int(*len as i64));
+                let length = crate::query::postgres_length(&table.columns[col]);
+                parts.push(format!("{length} = {}", kind.param(params.len())));
+            }
             Value::Big { .. } => {}
+            _ if kind == DbKind::Postgres => {
+                params.push(value.clone());
+                let p = kind.param(params.len());
+                parts.push(same_postgres(&name, &table.columns[col], &p, key.contains(&col), preview));
+            }
             // Not NULL, but EMPTY_CLOB(); a parameter would be NULL.
             Value::Text(t) if kind == DbKind::Oracle && t.is_empty() => {
                 parts.push(format!("DBMS_LOB.GETLENGTH({name}) = 0"));

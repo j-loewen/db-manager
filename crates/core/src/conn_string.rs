@@ -62,10 +62,17 @@ pub fn parse(text: &str, kind: DbKind) -> Result<Parsed, String> {
         }
         return Err("This is not a connection string. It looks like: Server=name;Database=name;…".into());
     }
-    let pairs = pairs(text)?;
+    let words = ["host=", "hostaddr=", "dbname="].iter().any(|k| lower.contains(k)) && !text.contains(';');
+    let pairs = match words.then(|| spaced(text)).flatten() {
+        Some(pairs) => pairs,
+        None => pairs(text)?,
+    };
     p.connection.kind = kind_of(&pairs, kind);
     for (key, value) in pairs {
         set(&mut p, &key, value)?;
+    }
+    if p.connection.kind == DbKind::Postgres {
+        with_colon(&mut p.connection);
     }
     if p.connection.kind == DbKind::Oracle && !p.connection.server.is_empty() {
         let address = std::mem::take(&mut p.connection.server);
@@ -76,6 +83,51 @@ pub fn parse(text: &str, kind: DbKind) -> Result<Parsed, String> {
         }
     }
     Ok(p)
+}
+
+/// `box,5432`, as it is collected here, the way PostgreSQL writes it.
+fn with_colon(c: &mut Connection) {
+    if let Some((host, port)) = c.server.rsplit_once(',') {
+        let host = if host.contains(':') && !host.starts_with('[') { format!("[{host}]") } else { host.to_string() };
+        c.server = format!("{}:{port}", if host.is_empty() { "localhost" } else { &host });
+    }
+}
+
+/// `host=box dbname=shop password='a b'`, as libpq has it; None if it is not
+/// that.
+fn spaced(text: &str) -> Option<Vec<(String, String)>> {
+    let mut out = Vec::new();
+    let mut chars = text.chars().peekable();
+    loop {
+        while chars.next_if(|c| c.is_whitespace()).is_some() {}
+        if chars.peek().is_none() {
+            return Some(out);
+        }
+        let mut key = String::new();
+        loop {
+            match chars.next()? {
+                '=' => break,
+                c => key.push(c),
+            }
+        }
+        if key.trim().contains(char::is_whitespace) {
+            return None;
+        }
+        while chars.next_if(|c| c.is_whitespace()).is_some() {}
+        let quoted = chars.next_if_eq(&'\'').is_some();
+        let mut value = String::new();
+        loop {
+            match chars.next() {
+                Some('\\') => value.push(chars.next()?),
+                Some('\'') if quoted => break,
+                Some(c) if !quoted && c.is_whitespace() => break,
+                Some(c) => value.push(c),
+                None if quoted => return None,
+                None => break,
+            }
+        }
+        out.push((key.trim().to_string(), value));
+    }
 }
 
 /// `user/password@address`, as in SQL*Plus and JDBC.
@@ -145,7 +197,7 @@ fn kind_of(pairs: &[(String, String)], chosen: DbKind) -> DbKind {
     let source = pairs.iter().find(|(k, _)| ["data source", "datasource"].contains(&k.to_ascii_lowercase().as_str()));
     if has(&["filename"]) || source.is_some_and(|(_, v)| is_file(v)) {
         DbKind::Sqlite
-    } else if has(&["host"]) && !chosen.is_server() {
+    } else if has(&["host", "hostaddr", "dbname"]) && chosen != DbKind::MySql {
         DbKind::Postgres
     } else if chosen.is_server() || source.is_none() && !has(&["server", "address", "addr", "network address"]) {
         chosen
@@ -217,7 +269,9 @@ fn set(p: &mut Parsed, key: &str, value: String) -> Result<(), String> {
         "datasource" | "filename" | "database" if file => c.path = PathBuf::from(value),
         "mode" if file => c.read_only = ["readonly", "ro"].contains(&value.to_ascii_lowercase().as_str()),
         "readonly" if file => c.read_only = yes(&value),
-        "server" | "datasource" | "address" | "addr" | "networkaddress" | "host" | "servername" if !file => {
+        "server" | "datasource" | "address" | "addr" | "networkaddress" | "host" | "hostaddr" | "servername"
+            if !file =>
+        {
             // A port may have been given before.
             c.server = if c.server.starts_with(',') { value + &c.server } else { value };
         }
@@ -235,6 +289,12 @@ fn set(p: &mut Parsed, key: &str, value: String) -> Result<(), String> {
         "password" | "pwd" if !file => c.password = value,
         "integratedsecurity" | "trustedconnection" if !file => c.windows_login = yes(&value),
         "trustservercertificate" if !file => c.trust_certificate = yes(&value),
+        // Without "verify" the certificate is not looked at.
+        "sslmode" if c.kind == DbKind::Postgres => match value.to_ascii_lowercase().replace('-', "").as_str() {
+            "require" | "prefer" | "allow" => c.trust_certificate = true,
+            "verifyca" | "verifyfull" => c.trust_certificate = false,
+            _ => p.unused.push(key.to_string()),
+        },
         // Always on.
         "encrypt" if !file && yes(&value) => {}
         "authentication" if !file => match value.to_ascii_lowercase().replace(' ', "").as_str() {
@@ -265,6 +325,9 @@ fn url(p: &mut Parsed, scheme: &str, rest: &str) -> Result<(), String> {
     c.password = decode(password);
     let address = decode(address);
     c.server = if c.kind == DbKind::Oracle { address } else { with_comma(&address) };
+    if c.kind == DbKind::Postgres {
+        with_colon(c);
+    }
     let path = decode(path.trim_end_matches('/'));
     if scheme.eq_ignore_ascii_case("sqlserver") && !path.is_empty() {
         let (host, port) = c.server.split_once(',').unwrap_or((&c.server, ""));
@@ -343,6 +406,23 @@ pub fn write(c: &Connection) -> String {
         parts.push(("Data Source", format!("{}{service}", c.server)));
         if !c.user.is_empty() {
             parts.push(("User Id", c.user.clone()));
+        }
+    } else if c.kind == DbKind::Postgres {
+        if c.server.is_empty() {
+            return String::new();
+        }
+        let port = c.server.rsplit_once(':').filter(|(h, p)| {
+            !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()) && (!h.contains(':') || h.ends_with(']'))
+        });
+        let (host, port) = port.unwrap_or((&c.server, ""));
+        parts.push(("Host", host.to_string()));
+        for (name, value) in [("Port", port), ("Database", &c.database), ("Username", &c.user)] {
+            if !value.is_empty() {
+                parts.push((name, value.to_string()));
+            }
+        }
+        if c.trust_certificate {
+            parts.push(("Trust Server Certificate", "true".into()));
         }
     } else {
         if c.server.is_empty() {
@@ -427,6 +507,27 @@ mod tests {
         let c = ok("postgres://me:pw@box:5432/shop?sslmode=require", DbKind::Sqlite).connection;
         assert_eq!((c.kind, c.database.as_str(), c.user.as_str()), (DbKind::Postgres, "shop", "me"));
         assert_eq!(ok("mysql://box/shop", DbKind::SqlServer).connection.kind, DbKind::MySql);
+    }
+
+    #[test]
+    fn postgres() {
+        for text in [
+            "postgres://me:p%40w@box:5433/shop?sslmode=require",
+            "jdbc:postgresql://box:5433/shop?user=me&password=p%40w&sslmode=prefer",
+            "Host=box;Port=5433;Database=shop;Username=me;Password=p@w;Trust Server Certificate=true",
+            "port=5433 host=box dbname = shop user=me password='p@w' sslmode=require",
+        ] {
+            for kind in [DbKind::Sqlite, DbKind::SqlServer, DbKind::Postgres] {
+                let p = ok(text, kind);
+                let c = p.connection;
+                assert_eq!((c.kind, &*c.server, &*c.database), (DbKind::Postgres, "box:5433", "shop"), "{text}");
+                assert_eq!((&*c.user, &*c.password, c.trust_certificate), ("me", "p@w", true), "{text}");
+                assert!(p.unused.is_empty());
+                let again = ok(&write(&c), DbKind::Sqlite).connection;
+                assert_eq!(again, Connection { password: String::new(), ..c });
+            }
+        }
+        assert_eq!(ok("host=box user=me password='a b\\'c'", DbKind::Sqlite).connection.password, "a b'c");
     }
 
     #[test]

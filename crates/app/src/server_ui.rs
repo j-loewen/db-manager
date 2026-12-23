@@ -16,7 +16,8 @@ pub fn forget_password(a: &App, c: &Connection) {
 pub fn has_password(a: &mut App, id: &str) -> bool {
     let id = server_of(id);
     let Some(c) = a.connections.connections.iter_mut().find(|c| c.id == id) else { return true };
-    if c.needs_password() && c.save_password {
+    let unknown = c.kind.is_server() && !c.windows_login && c.password.is_empty();
+    if unknown && c.save_password {
         c.password = credential::read(&c.secret()).unwrap_or_default();
     }
     !c.needs_password()
@@ -66,7 +67,7 @@ pub fn after_login(a: &mut App, id: &str, worked: bool) {
     }
     let c = c.clone();
     let stored = credential::read(&c.secret());
-    if c.save_password && stored.as_ref() != Some(&c.password) {
+    if c.save_password && !c.password.is_empty() && stored.as_ref() != Some(&c.password) {
         if let Err(e) = credential::write(&c.secret(), &c.password) {
             a.error(format!("The password was not saved: {e}"));
         }

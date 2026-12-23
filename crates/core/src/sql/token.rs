@@ -52,6 +52,76 @@ fn word_part(c: char) -> bool {
     c.is_alphanumeric() || matches!(c, '_' | '#' | '$' | '@')
 }
 
+/// PostgreSQL has operators with `#`, `@` and `?`, so words are plainer.
+fn next_postgres(s: &str) -> Option<(TokenKind, usize)> {
+    use TokenKind::*;
+    let part = |c: char| c.is_alphanumeric() || matches!(c, '_' | '$');
+    let c = s.chars().next()?;
+    let has = |start: &str| s.get(..start.len()).is_some_and(|t| t.eq_ignore_ascii_case(start));
+    Some(match c {
+        _ if has("e'") => (String, escaped(s)),
+        _ if has("u&'") => (String, quoted(s, 3, '\'', true)),
+        _ if has("u&\"") => (Quoted, quoted(s, 3, '"', true)),
+        '$' if s[1..].starts_with(|c: char| c.is_ascii_digit()) => (Param, run(s, 1, |c| c.is_ascii_digit())),
+        // $$text$$ or $tag$text$tag$
+        '$' => {
+            let tag = run(s, 1, |c| c.is_alphanumeric() || c == '_');
+            if !s[tag..].starts_with('$') {
+                return Some((Operator, 1));
+            }
+            let tag = &s[..=tag];
+            (String, s[tag.len()..].find(tag).map_or(s.len(), |i| 2 * tag.len() + i))
+        }
+        '[' => (Open, 1),
+        ']' => (Close, 1),
+        ':' if s.starts_with("::") || s.starts_with(":=") => (Operator, 2),
+        ':' => (Operator, 1),
+        _ if s.starts_with("--") || s.starts_with("/*") => return None,
+        _ if OPERATOR.contains(c) => (Operator, operator(s)),
+        _ if c.is_alphabetic() || c == '_' => {
+            // N'x', B'x', X'x'
+            if s[c.len_utf8()..].starts_with('\'') {
+                return None;
+            }
+            (Word, run(s, 0, part))
+        }
+        _ => return None,
+    })
+}
+
+const OPERATOR: &str = "+-*/<>=~!@#%^&|`?";
+
+/// The longest operator, by PostgreSQL's rules: it ends before a comment,
+/// and with + or - only if it holds one of the rarer signs.
+fn operator(s: &str) -> usize {
+    let mut len = run(s, 0, |c| OPERATOR.contains(c));
+    for comment in ["--", "/*"] {
+        len = s[..len].find(comment).unwrap_or(len);
+    }
+    while len > 1
+        && s[..len].ends_with(['+', '-'])
+        && !s[..len].contains(['~', '!', '@', '#', '%', '^', '&', '|', '`', '?'])
+    {
+        len -= 1;
+    }
+    len.max(1)
+}
+
+/// `E'it\'s'`
+fn escaped(s: &str) -> usize {
+    let mut chars = s.char_indices().skip(2).peekable();
+    while let Some((i, c)) = chars.next() {
+        match c {
+            '\\' => {
+                chars.next();
+            }
+            '\'' if chars.next_if(|n| n.1 == '\'').is_none() => return i + 1,
+            _ => {}
+        }
+    }
+    s.len()
+}
+
 /// Never fails: an unfinished string or comment goes to the end.
 pub fn tokenize(sql: &str, kind: DbKind) -> Vec<Token> {
     let mut out = Vec::new();
@@ -100,6 +170,11 @@ fn run(s: &str, from: usize, f: impl Fn(char) -> bool) -> usize {
 
 fn next(s: &str, kind: DbKind) -> (TokenKind, usize) {
     use TokenKind::*;
+    if kind == DbKind::Postgres
+        && let Some(found) = next_postgres(s)
+    {
+        return found;
+    }
     let mut chars = s.chars();
     let c = chars.next().unwrap_or(' ');
     let n = chars.next().unwrap_or('\0');
@@ -194,6 +269,18 @@ pub fn unquote(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn postgres() {
+        let t = |sql: &str| -> Vec<std::string::String> {
+            let all = super::tokenize(sql, super::DbKind::Postgres);
+            all.iter().filter(|t| t.is_code()).map(|t| t.text(sql).to_string()).collect()
+        };
+        assert_eq!(t("a#>>'{x}' @> $1::jsonb ?| b"), ["a", "#>>", "'{x}'", "@>", "$1", "::", "jsonb", "?|", "b"]);
+        assert_eq!(t("x[1:2] <-1 a<-- c"), ["x", "[", "1", ":", "2", "]", "<", "-", "1", "a", "<"]);
+        assert_eq!(t("$$a;'b$$;$f$ $$ $f$ e'it\\'s' u&\"d\""), ["$$a;'b$$", ";", "$f$ $$ $f$", "e'it\\'s'", "u&\"d\""]);
+        assert_eq!(t("a$1 E'\\\\' 'x' N'y' 1.5e3 @-1"), ["a$1", "E'\\\\'", "'x'", "N'y'", "1.5e3", "@-", "1"]);
+    }
+
     use super::TokenKind::*;
     use super::*;
 

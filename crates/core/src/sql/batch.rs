@@ -83,7 +83,7 @@ fn go(sql: &str, all: &[Token], i: usize) -> Option<(usize, u32)> {
 /// Blocks and routines, which the formatter does not know.
 pub(super) fn has_blocks(sql: &str, code: &[Token], kind: DbKind) -> bool {
     let word = |i: usize| code.get(i).filter(|t| t.kind == TokenKind::Word).map(|t| t.text(sql).to_uppercase());
-    if kind == DbKind::Oracle {
+    if matches!(kind, DbKind::Oracle | DbKind::Postgres) {
         return statements(sql, code, true, kind)
             .iter()
             .any(|p| matches!(p.verb, Verb::Routine | Verb::CreateTrigger | Verb::Block));

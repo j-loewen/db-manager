@@ -86,7 +86,9 @@ impl ObjectInfo {
 pub fn full_name(schema: Option<&str>, name: &str) -> String {
     let Some(schema) = schema else { return name.to_string() };
     let plain = |s: &str| !s.contains(['.', '[', ']']);
-    if plain(schema) && plain(name) {
+    // A function with the types of its arguments: only the first dot counts.
+    let routine = name.split_once('(').is_some_and(|(f, _)| plain(f));
+    if plain(schema) && (plain(name) || routine) {
         format!("{schema}.{name}")
     } else {
         format!("[{}].[{}]", schema.replace(']', "]]"), name.replace(']', "]]"))
@@ -140,6 +142,10 @@ pub struct ColumnInfo {
 impl ColumnInfo {
     /// "nvarchar" of "nvarchar(50)", in small letters.
     pub fn base_type(&self) -> String {
+        // An array is a type of its own.
+        if self.type_name.ends_with("[]") {
+            return self.type_name.to_lowercase();
+        }
         self.type_name.split('(').next().unwrap_or_default().trim().to_lowercase()
     }
 }

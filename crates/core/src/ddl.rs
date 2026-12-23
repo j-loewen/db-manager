@@ -1,7 +1,7 @@
 //! SQL for changing the structure of a database.
 
 use crate::dialect::DbKind;
-use crate::schema::{ObjectInfo, ObjectKind};
+use crate::schema::{ObjectInfo, ObjectKind, full_name};
 
 /// A column in the "New table" and "Add column" dialogs.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -26,6 +26,9 @@ fn default(kind: DbKind, text: &str) -> String {
             && (matches!(word.as_str(), "SYSDATE" | "SYSTIMESTAMP" | "USER") || word.ends_with(".NEXTVAL")))
         || (t.len() > 1 && t.starts_with('\'') && t.ends_with('\''))
         || (t.starts_with('(') && t.ends_with(')'))
+        || (kind == DbKind::Postgres
+            && (matches!(word.as_str(), "CURRENT_USER" | "SESSION_USER" | "LOCALTIMESTAMP" | "LOCALTIME")
+                || (t.starts_with('\'') && t.contains("'::"))))
         // GETDATE() and the like.
         || (kind.is_server()
             && t.ends_with(')')
@@ -105,7 +108,7 @@ pub fn add_column(kind: DbKind, table: &str, c: &NewColumn) -> Result<String, St
             return Err("A column that must not be NULL needs a default for the existing rows.".into());
         }
     }
-    if matches!(kind, DbKind::SqlServer | DbKind::Oracle) {
+    if matches!(kind, DbKind::SqlServer | DbKind::Oracle | DbKind::Postgres) {
         let sql = column(kind, c, c.key);
         return Ok(format!("ALTER TABLE {} ADD {sql}", kind.quote_table(table)));
     }
@@ -157,6 +160,17 @@ pub fn drop_object(kind: DbKind, o: &ObjectInfo) -> String {
     match o.kind {
         ObjectKind::Index if kind == DbKind::SqlServer => {
             format!("DROP INDEX {} ON {}", kind.quote(&o.name), kind.quote_table(&o.parent))
+        }
+        ObjectKind::Trigger if kind == DbKind::Postgres => {
+            format!("DROP TRIGGER {} ON {}", kind.quote(&o.name), kind.quote_table(&o.parent))
+        }
+        // The types of the arguments belong to the name.
+        ObjectKind::Procedure | ObjectKind::Function if kind == DbKind::Postgres => {
+            let (name, arguments) = o.name.split_at(o.name.find('(').unwrap_or(o.name.len()));
+            format!("DROP {what} {}{arguments}", kind.quote_table(&full_name(o.schema.as_deref(), name)))
+        }
+        ObjectKind::Table if o.detail == "foreign" => {
+            format!("DROP FOREIGN TABLE {}", kind.quote_table(&o.full_name()))
         }
         ObjectKind::View if o.detail == "materialized" => {
             format!("DROP MATERIALIZED VIEW {}", kind.quote_table(&o.full_name()))
@@ -243,6 +257,33 @@ mod tests {
         assert_eq!(
             drop_column(k, "dbo.t", "a", Some("DF_1")),
             "ALTER TABLE [dbo].[t] DROP CONSTRAINT [DF_1], COLUMN [a]"
+        );
+    }
+
+    #[test]
+    fn postgres() {
+        let k = DbKind::Postgres;
+        let o = |kind, name: &str| ObjectInfo {
+            kind,
+            schema: Some("public".into()),
+            name: name.into(),
+            parent: "public.t".into(),
+            ..Default::default()
+        };
+        assert_eq!(drop_object(k, &o(ObjectKind::Trigger, "x")), "DROP TRIGGER \"x\" ON \"public\".\"t\"");
+        assert_eq!(drop_object(k, &o(ObjectKind::Index, "x")), "DROP INDEX \"public\".\"x\"");
+        let f = o(ObjectKind::Function, "add(integer[], app.kind)");
+        assert_eq!(drop_object(k, &f), "DROP FUNCTION \"public\".\"add\"(integer[], app.kind)");
+        assert_eq!(crate::schema::split_name(&f.full_name()), (f.schema, f.name));
+        let c = NewColumn {
+            name: "At".into(),
+            type_name: "timestamptz".into(),
+            default: "now()".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            add_column(k, "public.t", &c).unwrap(),
+            "ALTER TABLE \"public\".\"t\" ADD \"at\" timestamptz DEFAULT now()"
         );
     }
 

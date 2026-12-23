@@ -9,10 +9,15 @@ description = "Database drivers of DB Manager, one module per database type"
 dbm-core.workspace = true
 anyhow.workspace = true
 async-trait.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["io-util", "net"] }
 tracing.workspace = true
 rusqlite.workspace = true
 mssql-tds = "0.5.0"
 # A beta; newer ones may change its interface.
 oracledb = "=26.0.0-beta.7"
 serde_json.workspace = true
+postgres-protocol = "0.6.13"
+fallible-iterator = "0.2"
+tokio-native-tls = "0.3.1"
+native-tls = "0.2.18"
+bytes = "1.12.2"
