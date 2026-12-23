@@ -193,7 +193,6 @@ component QueryPage inherits Rectangle {
                                 clicked => { QueryState.activate(i); }
                             }
                             Rectangle { horizontal-stretch: 1; }
-                            Text { text: QueryState.note; color: Theme.text-secondary; font-size: 11px; vertical-alignment: center; overflow: elide; }
                             if QueryState.message == "" && QueryState.results.length > 0: ToolButton { icon: Icons.download; tooltip: "Export this result"; clicked => { QueryState.export(); } }
                         }
                         Rectangle { y: parent.height - 1px; height: 1px; background: Theme.stroke; }

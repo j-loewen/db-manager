@@ -180,7 +180,7 @@ pub fn show(a: &mut App, id: i32) {
     let result = q.results.get(q.active);
     state.set_message(result.map(|r| r.message.as_str().into()).unwrap_or_default());
     state.set_message_error(result.is_some_and(|r| r.error));
-    state.set_note(result.map(|r| r.note.as_str().into()).unwrap_or_default());
+    let note = result.map(|r| r.note.clone()).unwrap_or_default();
     state.set_can_add_semicolons(q.joined && result.is_some_and(|r| r.error));
     grid.set_filters(false);
     grid.set_sortable(false);
@@ -190,7 +190,7 @@ pub fn show(a: &mut App, id: i32) {
     grid.set_message_error(false);
     table_ui::draw(a);
     draw(a);
-    tabs::status(a, String::new());
+    tabs::status(a, note);
 }
 
 /// Draws the editor of the active tab.

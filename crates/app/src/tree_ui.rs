@@ -129,7 +129,8 @@ impl Rows<'_> {
                 let row = TreeRow {
                     icon: kind.word().into(),
                     text: o.full_name().into(),
-                    detail: o.parent.as_str().into(),
+                    // SQLite gives a table itself as its parent.
+                    detail: if o.kind.has_rows() { "" } else { &o.parent }.into(),
                     level: level + 1,
                     ..Default::default()
                 };
