@@ -11,6 +11,8 @@ are supported now. Oracle, PostgreSQL and MySQL are planned, in that order.
 - **Connect** (Ctrl+O): one dialog for files and servers. Favourites and recent
   connections are on the left. On the right you enter a new one, or paste a
   connection string (ADO.NET, ODBC, JDBC or a URL).
+  Every start begins with nothing open. Query tabs come back and wait until you
+  connect to their database.
 - **SQL Server:** with a SQL Server login or your Windows user. The tree lists all
   databases of the server, or only one if you name it. Passwords are kept in
   Windows Credential Manager, never in a file.

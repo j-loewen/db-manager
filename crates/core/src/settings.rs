@@ -68,7 +68,6 @@ pub struct SavedWindow {
     pub maximized: bool,
     pub sidebar: f32,
     pub active: usize,
-    pub open_connections: Vec<String>,
     pub tabs: Vec<SavedTab>,
 }
 

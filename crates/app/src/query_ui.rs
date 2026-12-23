@@ -221,7 +221,14 @@ pub fn run(a: &mut App) {
         return a.notice("There is nothing to run.", false);
     }
     if a.connections.resolve(&conn).is_none() {
-        return a.notice("Choose a database for this query first.", true);
+        let home = a.current().map(|t| t.home.clone()).filter(|h| !h.is_empty());
+        return a.notice(
+            match home {
+                Some(h) => format!("Connect to {h} first (Ctrl+O), or choose another database."),
+                None => "Choose a database for this query first.".into(),
+            },
+            true,
+        );
     }
     let risky: Vec<(String, String)> = statements
         .iter()

@@ -92,9 +92,13 @@ fn main() -> anyhow::Result<()> {
         dialog_count: 0,
     });
     wire(&ui);
-    // Files given on the command line open beside what was open last time.
     let files: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
     with(|a| {
+        // Every start begins with nothing open; the connect dialog knows them.
+        for c in a.connections.clear_tree() {
+            server_ui::forget_password(a, &c);
+        }
+        a.save_connections();
         settings_ui::show(a);
         tree_ui::show(a);
         tabs::restore(a, saved);

@@ -10,7 +10,7 @@ pub fn add(a: &mut App, conn: &str, title: String, page: Page) -> i32 {
     let id = a.next_id;
     a.next_id += 1;
     let at = a.active.map_or(a.tabs.len(), |i| i + 1).min(a.tabs.len());
-    a.tabs.insert(at, Tab { id, conn: conn.into(), title, page });
+    a.tabs.insert(at, Tab { id, conn: conn.into(), home: String::new(), title, page });
     if !a.restoring {
         activate(a, at);
     }
@@ -113,6 +113,7 @@ pub fn status(a: &mut App, right: String) {
     let ui = a.ui();
     let state = ui.global::<AppState>();
     let left = match a.current().map(|t| t.conn.clone()) {
+        Some(id) if id.is_empty() => "Not connected".to_string(),
         Some(id) => {
             let c = a.connection(&id);
             let lock = if a.read_only(&id) { " · read-only" } else { "" };
@@ -151,7 +152,7 @@ pub fn close(a: &mut App, index: usize) {
 }
 
 fn saved(a: &App, tab: &Tab) -> Option<SavedTab> {
-    let connection = a.connection(&tab.conn).key();
+    let connection = if tab.conn.is_empty() { tab.home.clone() } else { a.connection(&tab.conn).key() };
     Some(match &tab.page {
         Page::Table(t) => SavedTab::Rows { connection, table: t.name.clone() },
         Page::Structure(s) => match &s.part {
@@ -252,26 +253,48 @@ fn restore_tab(a: &mut App, tab: SavedTab) {
         SavedTab::Query { connection, title, sql } => {
             let c = conn(&connection).unwrap_or_default();
             query_ui::open(a, &c, Some(title), &sql);
+            // Not the active one while tabs are being restored.
+            let id = a.next_id - 1;
+            if let Some(t) = a.tab(id) {
+                t.home = connection;
+            }
         }
     }
 }
 
+/// Opens the queries of the last time. They wait for their database: only
+/// the user connects.
 pub fn restore(a: &mut App, w: SavedWindow) {
-    for key in &w.open_connections {
-        if let Some(id) = a.connections.find(key) {
-            tree_ui::connect(a, &id, true);
-        }
-    }
     if a.settings.restore_tabs {
+        let query = |t: &SavedTab| matches!(t, SavedTab::Query { .. });
+        let active = w.tabs.iter().take(w.active).filter(|t| query(t)).count();
         a.restoring = true;
-        for tab in w.tabs {
+        for tab in w.tabs.into_iter().filter(query) {
             a.active = a.tabs.len().checked_sub(1);
             restore_tab(a, tab);
         }
         a.restoring = false;
-        activate(a, w.active.min(a.tabs.len().saturating_sub(1)));
+        activate(a, active.min(a.tabs.len().saturating_sub(1)));
     }
     a.closed.clear();
+}
+
+/// Queries that waited for this database can use it now.
+pub fn attach(a: &mut App) {
+    let App { tabs, connections, .. } = a;
+    let mut any = false;
+    for t in tabs.iter_mut().filter(|t| t.conn.is_empty() && !t.home.is_empty()) {
+        if let (Some(id), Page::Query(q)) = (connections.find(&t.home), &mut t.page) {
+            t.conn = id;
+            q.pane.recolour();
+            any = true;
+        }
+    }
+    if any {
+        // "Connect first" is done.
+        a.ui().global::<AppState>().set_notice(Default::default());
+        show(a);
+    }
 }
 
 pub fn save_window(a: &mut App) {
@@ -284,12 +307,6 @@ pub fn save_window(a: &mut App) {
         maximized: window.is_maximized(),
         sidebar: ui.global::<AppState>().get_sidebar_width(),
         active: a.active.unwrap_or(0),
-        open_connections: a
-            .conns
-            .iter()
-            .filter(|(_, s)| s.expanded && matches!(s.link, Link::Open(_)))
-            .filter_map(|(id, _)| Some(a.connections.resolve(id)?.key()))
-            .collect(),
         tabs: a.tabs.iter().filter_map(|t| saved(a, t)).collect(),
     };
     if let Err(e) = dbm_core::settings::save(&w, &a.paths.session_file()) {

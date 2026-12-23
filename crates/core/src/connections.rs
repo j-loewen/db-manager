@@ -97,7 +97,7 @@ pub struct Connections {
 }
 
 /// So many are remembered; favourites stay in any case.
-const HISTORY: usize = 20;
+const HISTORY: usize = 100;
 
 fn same_path(a: &Path, b: &Path) -> bool {
     a == b || (cfg!(windows) && a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase())
@@ -170,6 +170,13 @@ impl Connections {
         self.history.split_off(self.history.len().min(HISTORY.max(favorites)))
     }
 
+    /// Empties the tree. All of it stays in the history, except for what
+    /// had to be forgotten.
+    pub fn clear_tree(&mut self) -> Vec<Connection> {
+        let ids: Vec<String> = self.connections.iter().map(|c| c.id.clone()).collect();
+        ids.iter().flat_map(|id| self.remove(id)).collect()
+    }
+
     /// Forgets it everywhere.
     pub fn forget(&mut self, c: &Connection) {
         self.connections.retain(|o| !o.same_target(c));
@@ -234,14 +241,17 @@ mod tests {
         }
         assert_eq!(all.history.len(), HISTORY);
         let names: Vec<String> = all.recent().into_iter().map(|c| c.name).take(3).collect();
-        assert_eq!(names, ["0.db", "24.db", "23.db"]);
+        assert_eq!(names, ["0.db", "104.db", "103.db"]);
         let text = toml::to_string(&all).unwrap();
         assert_eq!(toml::from_str::<Connections>(&text).unwrap(), all);
         // Opened again, with its settings, and in one place only.
-        assert!(all.for_file(Path::new("24.db")).read_only);
+        assert!(all.for_file(Path::new("104.db")).read_only);
         assert_eq!((all.connections.len(), all.history.len()), (1, HISTORY - 1));
-        let c = all.connections[0].clone();
+        all.for_file(Path::new("new.db"));
+        assert!(all.clear_tree().iter().all(|c| c.last_used == 0));
+        assert_eq!((all.connections.len(), all.history.len()), (0, HISTORY));
+        let c = all.for_file(Path::new("104.db"));
         all.forget(&c);
-        assert!(all.connections.is_empty());
+        assert!(all.connections.is_empty() && !all.history.iter().any(|o| o.same_target(&c)));
     }
 }

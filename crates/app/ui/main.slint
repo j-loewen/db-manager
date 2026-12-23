@@ -235,7 +235,7 @@ component StartPage inherits Rectangle {
         alignment: center;
         spacing: 8px;
         HorizontalLayout { alignment: center; Image { source: @image-url("app-icon.svg"); width: 72px; height: 72px; } }
-        Text { text: "Open a table on the left, or start a query"; font-size: 16px; color: Theme.text; horizontal-alignment: center; }
+        Text { text: TreeState.rows.length == 0 && TreeState.filter == "" ? "Connect to a database to begin" : "Open a table on the left, or start a query"; font-size: 16px; color: Theme.text; horizontal-alignment: center; }
         Text { text: "You can also drop a database file onto this window."; color: Theme.text-secondary; horizontal-alignment: center; }
         Rectangle { height: 8px; }
         HorizontalLayout {

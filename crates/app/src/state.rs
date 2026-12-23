@@ -60,6 +60,9 @@ pub enum Page {
 pub struct Tab {
     pub id: i32,
     pub conn: String,
+    /// `Connection::key` of the database a query was written for. It counts
+    /// while `conn` is empty: the database is not in the tree yet.
+    pub home: String,
     pub title: String,
     pub page: Page,
 }

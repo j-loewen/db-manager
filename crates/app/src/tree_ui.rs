@@ -369,6 +369,7 @@ pub fn connect_with(a: &mut App, id: &str, result: dbm_drivers::Result<Loaded>) 
                 conn.expanded |= !conn.databases.is_empty();
                 server_ui::after_login(a, id, true);
                 connect_ui::used(a, id);
+                tabs::attach(a);
                 retry_tabs(a, id);
             }
         }

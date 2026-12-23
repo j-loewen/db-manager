@@ -96,7 +96,7 @@ export component SettingsPage inherits Rectangle {
                         label: "Editor font size";
                         VerticalLayout { alignment: center; width: 210px; SpinBox { minimum: 9; maximum: 28; value <=> SettingsState.font-size; edited => { SettingsState.changed(); } } }
                     }
-                    Row { label: "Open the last tabs at start"; Switch { on <=> SettingsState.restore-tabs; } }
+                    Row { label: "Open the last queries at start"; Switch { on <=> SettingsState.restore-tabs; } }
                     Group { text: "Queries"; }
                     Row {
                         label: "Rows per result";
