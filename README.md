@@ -8,9 +8,12 @@ are supported now. Oracle, PostgreSQL and MySQL are planned, in that order.
 
 - **Browse:** open a file, drop it on the window or pass it on the command
   line. Tables open at once, whatever their size. Click a header to sort.
-- **SQL Server:** File → Connect to SQL Server, with a SQL Server login or your
-  Windows user. The tree lists all databases of the server, or only one if you
-  name it. Passwords are kept in Windows Credential Manager, never in a file.
+- **Connect** (Ctrl+O): one dialog for files and servers. Favourites and recent
+  connections are on the left. On the right you enter a new one, or paste a
+  connection string (ADO.NET, ODBC, JDBC or a URL).
+- **SQL Server:** with a SQL Server login or your Windows user. The tree lists all
+  databases of the server, or only one if you name it. Passwords are kept in
+  Windows Credential Manager, never in a file.
 - **Indexes and triggers** are listed below their table in the tree.
   Each opens on a page of its own.
 - **SQL on every structure page:** the SQL is at the top. For views, indexes and
@@ -33,7 +36,8 @@ are supported now. Oracle, PostgreSQL and MySQL are planned, in that order.
 | Key | |
 |---|---|
 | F10, Alt+F | Open the menu, open the File menu (E, V, Q, H for the others) |
-| Ctrl+O, Ctrl+N | Open a file, new query |
+| Ctrl+O, Ctrl+Shift+O | Connect, open a SQLite file |
+| Ctrl+N | New query |
 | Ctrl+W, Ctrl+Shift+T | Close the tab, open it again |
 | Ctrl+Tab | Next tab |
 | F5 | Run the query, or reload the table |

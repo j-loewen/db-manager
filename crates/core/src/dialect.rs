@@ -23,6 +23,8 @@ pub enum Fold {
 }
 
 impl DbKind {
+    pub const ALL: [DbKind; 5] = [DbKind::Sqlite, DbKind::SqlServer, DbKind::Oracle, DbKind::Postgres, DbKind::MySql];
+
     pub fn label(self) -> &'static str {
         match self {
             DbKind::Sqlite => "SQLite",

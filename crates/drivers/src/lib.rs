@@ -131,6 +131,11 @@ pub trait Session: Send + Sync {
     fn cancel(&self);
 }
 
+/// Whether there is a driver for it.
+pub fn supported(kind: DbKind) -> bool {
+    matches!(kind, DbKind::Sqlite | DbKind::SqlServer)
+}
+
 /// Opens a connection.
 pub async fn connect(connection: &Connection) -> Result<Arc<dyn Session>> {
     match connection.kind {

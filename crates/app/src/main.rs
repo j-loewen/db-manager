@@ -2,6 +2,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod code;
+mod connect_ui;
 mod credential;
 mod dialogs;
 #[cfg(feature = "drive")]
@@ -72,6 +73,7 @@ fn main() -> anyhow::Result<()> {
         paths,
         settings,
         conns: Default::default(),
+        connecting: Default::default(),
         tabs: Vec::new(),
         active: None,
         next_id: 1,
@@ -129,7 +131,8 @@ fn key(a: &mut App, text: &str, control: bool, shift: bool, alt: bool) -> bool {
     if control && !alt {
         let n = a.tabs.len();
         match lower {
-            'o' => tree_ui::open_file(a),
+            'o' if shift => tree_ui::open_file(a),
+            'o' => connect_ui::open(a),
             'n' => query_ui::new(a),
             't' if shift => tabs::reopen(a),
             'w' => {
@@ -246,9 +249,8 @@ fn wire(ui: &MainWindow) {
     });
 
     let s = ui.global::<AppState>();
-    s.on_open_file(|| with(tree_ui::open_file));
     s.on_new_database(|| with(tree_ui::new_database));
-    s.on_connect_server(|| with(server_ui::add));
+    s.on_connect(|| with(connect_ui::open));
     s.on_new_query(|| with(query_ui::new));
     s.on_activate_tab(|i| with(|a| tabs::activate(a, at(i))));
     s.on_close_tab(|i| with(|a| tabs::close(a, at(i))));
@@ -368,6 +370,23 @@ fn wire(ui: &MainWindow) {
     s.on_pick_query(|i| with(|a| dialogs::pick_query(a, i)));
     s.on_delete_query(|i| with(|a| dialogs::delete_query(a, i)));
     s.on_clear_history(|| with(dialogs::clear_history));
+
+    let s = ui.global::<ConnectState>();
+    s.on_filter_changed(|| with(connect_ui::filter));
+    s.on_pick(|i| with(|a| connect_ui::pick(a, i)));
+    s.on_step(|by| with(|a| connect_ui::step(a, by)));
+    s.on_new_connection(|| with(connect_ui::new));
+    s.on_toggle_favorite(|i| with(|a| connect_ui::favorite(a, i)));
+    s.on_forget(|i| with(|a| connect_ui::forget(a, i)));
+    s.on_choose_tab(|i| with(|a| connect_ui::tab(a, i)));
+    s.on_string_edited(|| {
+        with(|a| {
+            // Half-typed text is no mistake yet.
+            let _ = connect_ui::string_edited(a);
+        })
+    });
+    s.on_browse(|| with(connect_ui::browse));
+    s.on_new_file(|| with(connect_ui::new_file));
 
     let s = ui.global::<SettingsState>();
     s.on_changed(|| with(settings_ui::changed));

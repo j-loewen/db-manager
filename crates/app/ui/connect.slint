@@ -1,0 +1,297 @@
+import { CheckBox, ComboBox, TextEdit } from "std-widgets.slint";
+import { ConnectState, DialogState, Icons, RecentItem, Theme } from "globals.slint";
+import { Bar, Field, ToolButton } from "controls.slint";
+import { Dialog } from "dialog.slint";
+
+component Row inherits HorizontalLayout {
+    in property <string> label;
+    spacing: 10px;
+    Text { text: label; width: 100px; color: Theme.text; vertical-alignment: center; }
+    @children
+}
+
+component Input inherits Field {
+    horizontal-stretch: 1;
+    escaped => { DialogState.cancel(); }
+    accepted => { if (!DialogState.busy) { DialogState.accept(); } }
+}
+
+component TabLabel inherits Rectangle {
+    in property <string> text;
+    in property <bool> active;
+    callback clicked <=> touch.clicked;
+    height: 30px;
+    horizontal-stretch: 0;
+    width: label.preferred-width + 4px;
+    accessible-role: tab;
+    accessible-label: text;
+    accessible-action-default => { touch.clicked(); }
+    label := Text {
+        y: 4px;
+        text: root.text;
+        color: active || touch.has-hover ? Theme.text : Theme.text-secondary;
+        font-weight: active ? 600 : 400;
+    }
+    if active: Rectangle { y: parent.height - 3px; height: 2px; border-radius: 1px; background: Theme.accent-fg; }
+    touch := TouchArea { }
+}
+
+component RecentRow inherits Rectangle {
+    in property <RecentItem> item;
+    in property <bool> selected;
+    in property <int> index;
+    callback clicked();
+    height: 42px;
+    border-radius: 4px;
+    background: selected ? Theme.selected : touch.has-hover ? Theme.hover : transparent;
+    accessible-role: list-item;
+    accessible-label: item.name;
+    accessible-description: item.detail;
+    accessible-item-selected: selected;
+    accessible-action-default => { ConnectState.pick(index); }
+    touch := TouchArea {
+        clicked => { root.clicked(); ConnectState.pick(index); }
+        double-clicked => { if (!DialogState.busy) { ConnectState.pick(index); DialogState.accept(); } }
+    }
+    if selected: Rectangle { x: 0; y: 11px; width: 3px; height: 20px; border-radius: 1.5px; background: Theme.accent-fg; }
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 4px;
+        spacing: 8px;
+        Image { source: Icons.named(item.icon); width: 16px; colorize: item.open ? Theme.accent-fg : Theme.text-secondary; }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 1px;
+            Text { text: item.name; color: Theme.text; overflow: elide; min-width: 0; }
+            Text { text: item.detail; color: Theme.text-tertiary; font-size: 11px; overflow: elide; min-width: 0; }
+        }
+        if !item.open && (touch.has-hover || selected): VerticalLayout {
+            alignment: center;
+            ToolButton { icon: Icons.trash; tooltip: "Forget"; clicked => { ConnectState.forget(index); } }
+        }
+        if item.favorite || touch.has-hover || selected: VerticalLayout {
+            alignment: center;
+            ToolButton { icon: Icons.star; checked: item.favorite; tooltip: item.favorite ? "No favourite" : "Favourite"; clicked => { ConnectState.toggle-favorite(index); } }
+        }
+    }
+}
+
+component Recent inherits Rectangle {
+    callback clicked();
+    VerticalLayout {
+        spacing: 8px;
+        HorizontalLayout {
+            spacing: 4px;
+            search := Input {
+                placeholder: "Search";
+                icon: Icons.search;
+                show-icon: true;
+                clearable: true;
+                text <=> ConnectState.filter;
+                init => { if (ConnectState.items.length > 0) { self.focus(); } }
+                steps: true;
+                step(by) => { ConnectState.step(by); }
+                edited => { ConnectState.filter-changed(); }
+            }
+            ToolButton { icon: Icons.plus; tooltip: "New connection"; clicked => { ConnectState.new-connection(); } }
+        }
+        Rectangle {
+            vertical-stretch: 1;
+            clip: true;
+            if ConnectState.items.length == 0: Text {
+                x: 8px;
+                y: 8px;
+                width: parent.width - 16px;
+                text: ConnectState.filter == "" ? "What you connect to is listed here." : "Nothing found.";
+                color: Theme.text-tertiary;
+                wrap: word-wrap;
+            }
+            property <int> selected: ConnectState.selected;
+            changed selected => {
+                if (selected >= 0) {
+                    let y = ConnectState.items[selected].y * 1px;
+                    let top = ConnectState.items[selected].header == "" ? y : y - 28px;
+                    if (top + list.content-y < 0px) {
+                        list.content-y = -top;
+                    } else if (y + 42px + list.content-y > list.height) {
+                        list.content-y = list.height - y - 42px;
+                    }
+                }
+            }
+            list := Flickable {
+                interactive: false;
+                content-height: max(self.height, ConnectState.list-height * 1px);
+                for item[i] in ConnectState.items: Rectangle {
+                    x: 0;
+                    y: item.y * 1px;
+                    height: 42px;
+                    width: list.width - 8px;
+                    if item.header != "": Text {
+                        x: 4px;
+                        y: -21px;
+                        text: item.header;
+                        font-size: 11px;
+                        font-weight: 600;
+                        color: Theme.text-secondary;
+                    }
+                    RecentRow { width: 100%; item: item; index: i; selected: i == ConnectState.selected; clicked => { root.clicked(); } }
+                }
+            }
+            Bar {
+                x: parent.width - self.width;
+                width: 10px;
+                value: -list.content-y / 1px;
+                total: list.content-height / 1px;
+                page: list.height / 1px;
+                moved(v) => { list.content-y = -v * 1px; }
+            }
+        }
+    }
+}
+
+component Password inherits VerticalLayout {
+    spacing: 10px;
+    Row {
+        label: "Password";
+        Input { text <=> ConnectState.password; password: true; }
+    }
+    if ConnectState.can-save-password: Row {
+        label: "";
+        CheckBox { text: "Save it in Windows Credential Manager"; checked <=> ConnectState.save-password; }
+    }
+}
+
+component Properties inherits VerticalLayout {
+    callback clicked();
+    spacing: 10px;
+    alignment: start;
+    property <bool> file: ConnectState.kind == 0;
+    property <int> focus-request: ConnectState.focus-request;
+    property <bool> focus-first: ConnectState.items.length == 0 || ConnectState.editing;
+    Row {
+        label: "Type";
+        HorizontalLayout {
+            spacing: 4px;
+            alignment: start;
+            for kind[i] in ConnectState.kinds: ToolButton {
+                text: kind.name;
+                show-icon: false;
+                framed: i == ConnectState.kind;
+                checked: i == ConnectState.kind;
+                enabled: kind.enabled;
+                clicked => { root.clicked(); ConnectState.kind = i; }
+            }
+        }
+    }
+    if file: Row {
+        label: "File";
+        Input {
+            text <=> ConnectState.path;
+            placeholder: "path of the database file";
+            property <int> wanted: focus-request;
+            changed wanted => { self.focus(); }
+            init => { if (focus-first) { self.focus(); } }
+        }
+        ToolButton { text: "Browse …"; icon: Icons.folder; framed: true; clicked => { ConnectState.browse(); } }
+        if !ConnectState.editing: ToolButton { text: "New …"; icon: Icons.plus; framed: true; clicked => { ConnectState.new-file(); } }
+    }
+    if !file: Row {
+        label: "Server";
+        Input {
+            text <=> ConnectState.server;
+            placeholder: "host, host,port or host\\instance";
+            property <int> wanted: focus-request;
+            changed wanted => { self.focus(); }
+            init => { if (focus-first) { self.focus(); } }
+        }
+    }
+    if !file: Row {
+        label: "Sign in with";
+        ComboBox {
+            height: 30px;
+            model: ["SQL Server login", "Windows user"];
+            current-index <=> ConnectState.login;
+        }
+    }
+    if !file && ConnectState.login == 0: Row {
+        label: "User";
+        Input { text <=> ConnectState.user; }
+    }
+    if !file && ConnectState.login == 0: Password { }
+    if !file: Row {
+        label: "Database";
+        Input { text <=> ConnectState.database; placeholder: "empty: all databases of the server"; }
+    }
+    Row {
+        label: "Name";
+        Input { text <=> ConnectState.name; placeholder: file ? "as shown in the tree; empty: the file's name" : "as shown in the tree; empty: the server's name"; }
+    }
+    Row {
+        label: "";
+        VerticalLayout {
+            spacing: 4px;
+            if !file: CheckBox { text: "Trust the server's certificate"; checked <=> ConnectState.trust; }
+            CheckBox { text: "Open read-only"; checked <=> ConnectState.read-only; }
+        }
+    }
+}
+
+component FromString inherits VerticalLayout {
+    spacing: 10px;
+    alignment: start;
+    Rectangle {
+        height: 110px;
+        edit := TextEdit {
+            x: 0;
+            y: 0;
+            width: 100%;
+            height: 100%;
+            text <=> ConnectState.conn-string;
+            wrap: word-wrap;
+            font-family: Theme.mono;
+            init => { self.focus(); }
+            edited => { ConnectState.string-edited(); }
+            key-pressed(event) => {
+                if (event.text == Key.Escape) { DialogState.cancel(); return accept; }
+                if (event.text == Key.Return) { if (!DialogState.busy) { DialogState.accept(); } return accept; }
+                reject
+            }
+        }
+    }
+    Text {
+        text: ConnectState.note != "" ? ConnectState.note : "Paste a connection string (ADO.NET, ODBC, JDBC or a URL), or the path of a file. The fields under Properties are filled from it.";
+        color: ConnectState.note != "" ? Theme.warning : Theme.text-secondary;
+        font-size: 11px;
+        wrap: word-wrap;
+    }
+    if ConnectState.kind != 0 && ConnectState.login == 0: Password { }
+    Row {
+        label: "Name";
+        Input { text <=> ConnectState.name; placeholder: "as shown in the tree"; }
+    }
+}
+
+export component ConnectDialog inherits Dialog {
+    has-field: true;
+    dialog-width: ConnectState.editing ? 620px : 940px;
+    dialog-height: 560px;
+    HorizontalLayout {
+        vertical-stretch: 1;
+        spacing: 16px;
+        if !ConnectState.editing: Recent { width: 300px; clicked => { root.take-focus(); } }
+        if !ConnectState.editing: Rectangle { width: 1px; background: Theme.stroke; }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 14px;
+            HorizontalLayout {
+                spacing: 20px;
+                alignment: start;
+                TabLabel { text: "Properties"; active: ConnectState.tab == 0; clicked => { root.take-focus(); ConnectState.choose-tab(0); } }
+                TabLabel { text: "Connection string"; active: ConnectState.tab == 1; clicked => { root.take-focus(); ConnectState.choose-tab(1); } }
+            }
+            if ConnectState.tab == 0: Properties { vertical-stretch: 1; clicked => { root.take-focus(); } }
+            if ConnectState.tab == 1: FromString { vertical-stretch: 1; }
+        }
+    }
+}

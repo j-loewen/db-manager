@@ -47,7 +47,7 @@ export component Sidebar inherits Rectangle {
                 width: parent.width - 24px;
                 wrap: word-wrap;
                 color: Theme.text-secondary;
-                text: TreeState.filter == "" ? "No databases yet. Open a file or connect to a server in the File menu, or drop a file here." : "Nothing found.";
+                text: TreeState.filter == "" ? "No databases yet. Press Ctrl+O to open a file or connect to a server, or drop a file here." : "Nothing found.";
             }
             list := ListView {
                 for row[i] in TreeState.rows: Rectangle {
@@ -149,7 +149,7 @@ export component Sidebar inherits Rectangle {
             if menu.kind == "table" && menu.can-write: MenuItem { title: "Rename …"; activated => { TreeState.action("rename"); } }
             if !menu.conn && menu.kind != "folder" && menu.kind != "key" && menu.can-write: MenuItem { title: "Drop …"; activated => { TreeState.action("drop"); } }
             MenuSeparator { }
-            if menu.kind == "server": MenuItem { title: "Edit connection …"; activated => { TreeState.action("edit"); } }
+            if menu.base: MenuItem { title: "Edit connection …"; activated => { TreeState.action("edit"); } }
             if menu.base: MenuItem { title: "Open read-only"; checkable: true; checked: TreeState.read-only; activated => { TreeState.action("read-only"); } }
             if menu.conn && TreeState.connected: MenuItem { title: "Disconnect"; activated => { TreeState.action("disconnect"); } }
             MenuItem { title: menu.kind == "database" ? "Copy path" : menu.kind == "server" ? "Copy address" : "Copy name"; activated => { TreeState.action("copy"); } }

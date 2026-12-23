@@ -84,6 +84,7 @@ pub struct App {
     pub paths: AppPaths,
     pub settings: Settings,
     pub connections: Connections,
+    pub connecting: crate::connect_ui::Connecting,
     pub conns: HashMap<String, Conn>,
     pub tabs: Vec<Tab>,
     pub active: Option<usize>,

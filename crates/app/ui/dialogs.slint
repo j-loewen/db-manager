@@ -1,94 +1,8 @@
-import { CheckBox, ComboBox, ListView, ScrollView, Spinner, TextEdit } from "std-widgets.slint";
+import { CheckBox, ComboBox, ListView, ScrollView, TextEdit } from "std-widgets.slint";
 import { AppState, DialogState, Icons, Theme } from "globals.slint";
 import { CodeView, Field, ToolButton } from "controls.slint";
-
-/// Dims the window, holds the content and the buttons.
-component Dialog inherits Rectangle {
-    in property <length> dialog-width: 460px;
-    in property <length> dialog-height: 0px;
-    in property <bool> can-accept: true;
-    /// Enter in this dialog accepts it.
-    in property <bool> enter: true;
-    in property <bool> closes-only;
-    /// The dialog has a field that takes the keyboard.
-    in property <bool> has-field;
-    background: #00000066;
-    TouchArea { scroll-event => { accept } }
-    keys := FocusScope {
-        init => { if (!root.has-field) { self.focus(); } }
-        key-pressed(event) => {
-            if (event.text == Key.Escape) {
-                DialogState.cancel();
-                return accept;
-            }
-            if (event.text == Key.Return && root.closes-only) {
-                DialogState.cancel();
-                return accept;
-            }
-            if (event.text == Key.Return && root.enter && root.can-accept && !DialogState.busy) {
-                DialogState.accept();
-                return accept;
-            }
-            // Keys must not reach what is behind the dialog.
-            event.text == Key.Tab || event.text == Key.Backtab ? reject : accept
-        }
-        panel := Rectangle {
-            width: min(dialog-width, root.width - 40px);
-            height: dialog-height > 0px ? min(dialog-height, root.height - 40px) : min(content.preferred-height, root.height - 40px);
-            background: Theme.panel;
-            border-color: Theme.field-stroke;
-            border-width: 1px;
-            border-radius: Theme.radius;
-            drop-shadow-blur: 24px;
-            drop-shadow-color: #00000050;
-            drop-shadow-offset-y: 6px;
-            content := VerticalLayout {
-                padding: 18px;
-                spacing: 12px;
-                Text {
-                    text: DialogState.title;
-                    font-size: 16px;
-                    font-weight: 600;
-                    color: Theme.text;
-                    overflow: elide;
-                }
-                @children
-                if DialogState.error != "": Text {
-                    text: DialogState.error;
-                    color: Theme.danger;
-                    wrap: word-wrap;
-                }
-                HorizontalLayout {
-                    spacing: 8px;
-                    if DialogState.busy: VerticalLayout { alignment: center; Spinner { width: 18px; height: 18px; indeterminate: true; } }
-                    Rectangle { horizontal-stretch: 1; }
-                    if DialogState.other-action != "": ToolButton {
-                        text: DialogState.other-action;
-                        show-icon: false;
-                        framed: true;
-                        enabled: !DialogState.busy;
-                        clicked => { DialogState.other(); }
-                    }
-                    ToolButton {
-                        text: root.closes-only ? "Close" : "Cancel";
-                        show-icon: false;
-                        framed: true;
-                        clicked => { DialogState.cancel(); }
-                    }
-                    if !root.closes-only: ToolButton {
-                        text: DialogState.action;
-                        show-icon: false;
-                        primary: !DialogState.danger;
-                        framed: true;
-                        danger: DialogState.danger;
-                        enabled: root.can-accept && !DialogState.busy;
-                        clicked => { DialogState.accept(); }
-                    }
-                }
-            }
-        }
-    }
-}
+import { ConnectDialog } from "connect.slint";
+import { Dialog } from "dialog.slint";
 
 component Label inherits Text {
     color: Theme.text-secondary;
@@ -341,59 +255,6 @@ component QueriesDialog inherits Dialog {
     }
 }
 
-component ServerField inherits HorizontalLayout {
-    in property <string> label;
-    spacing: 10px;
-    Text { text: label; width: 110px; color: Theme.text; vertical-alignment: center; }
-    @children
-}
-
-component ServerDialog inherits Dialog {
-    has-field: true;
-    dialog-width: 520px;
-    can-accept: DialogState.server != "";
-    ServerField {
-        label: "Server";
-        Field { text <=> DialogState.server; placeholder: "host, host,port or host\\instance"; init => { self.focus(); } escaped => { DialogState.cancel(); } accepted => { DialogState.accept(); } }
-    }
-    ServerField {
-        label: "Sign in with";
-        ComboBox {
-            height: 30px;
-            model: ["SQL Server login", "Windows user"];
-            current-index <=> DialogState.login;
-        }
-    }
-    if DialogState.login == 0: ServerField {
-        label: "User";
-        Field { text <=> DialogState.user; escaped => { DialogState.cancel(); } accepted => { DialogState.accept(); } }
-    }
-    if DialogState.login == 0: ServerField {
-        label: "Password";
-        Field { text <=> DialogState.password; password: true; escaped => { DialogState.cancel(); } accepted => { DialogState.accept(); } }
-    }
-    if DialogState.login == 0 && DialogState.can-save-password: ServerField {
-        label: "";
-        CheckBox { text: "Save it in Windows Credential Manager"; checked <=> DialogState.save-password; }
-    }
-    ServerField {
-        label: "Database";
-        Field { text <=> DialogState.database; placeholder: "empty: all databases of the server"; escaped => { DialogState.cancel(); } accepted => { DialogState.accept(); } }
-    }
-    ServerField {
-        label: "Name";
-        Field { text <=> DialogState.name; placeholder: "as shown in the list; empty: the server's name"; escaped => { DialogState.cancel(); } accepted => { DialogState.accept(); } }
-    }
-    ServerField {
-        label: "";
-        VerticalLayout {
-            spacing: 4px;
-            CheckBox { text: "Trust the server's certificate (test servers)"; checked <=> DialogState.trust; }
-            CheckBox { text: "Open read-only"; checked <=> DialogState.read-only; }
-        }
-    }
-}
-
 component PasswordDialog inherits Dialog {
     has-field: true;
     can-accept: DialogState.password != "";
@@ -414,7 +275,7 @@ component KeysDialog inherits Dialog {
     VerticalLayout {
         for row in [
             { what: "New query", keys: "Ctrl+N" },
-            { what: "Open a file", keys: "Ctrl+O" },
+            { what: "Connect, open a SQLite file", keys: "Ctrl+O, Ctrl+Shift+O" },
             { what: "Close the tab, open it again", keys: "Ctrl+W, Ctrl+Shift+T" },
             { what: "Next tab, previous tab", keys: "Ctrl+Tab, Ctrl+Shift+Tab" },
             { what: "Open the menu", keys: "F10, or Alt and its first letter" },
@@ -452,7 +313,7 @@ export component Dialogs inherits Rectangle {
     if DialogState.open == "table": TableDialog { }
     if DialogState.open == "index": IndexDialog { }
     if DialogState.open == "queries": QueriesDialog { }
-    if DialogState.open == "server": ServerDialog { }
+    if DialogState.open == "connect": ConnectDialog { }
     if DialogState.open == "password": PasswordDialog { }
     if DialogState.open == "keys": KeysDialog { }
     if DialogState.open == "about": AboutDialog { }

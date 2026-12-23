@@ -163,9 +163,8 @@ export global AppState {
     in property <bool> notice-error;
     in property <string> version;
     in-out property <length> sidebar-width: 250px;
-    callback open-file();
+    callback connect();
     callback new-database();
-    callback connect-server();
     callback new-query();
     callback activate-tab(int);
     callback close-tab(int);
@@ -440,8 +439,65 @@ export struct QueryItem {
 }
 
 /// One dialog at a time.
+/// A type of database; not enabled: there is no driver yet.
+export struct KindItem {
+    name: string,
+    enabled: bool,
+}
+
+export struct RecentItem {
+    /// The group that begins here, or empty.
+    header: string,
+    icon: string,
+    name: string,
+    detail: string,
+    favorite: bool,
+    open: bool,
+    y: float,
+}
+
+/// The connect dialog.
+export global ConnectState {
+    in property <[RecentItem]> items;
+    in property <float> list-height;
+    in property <int> selected: -1;
+    in-out property <string> filter;
+    /// An existing connection is changed: no list.
+    in property <bool> editing;
+    in property <[KindItem]> kinds;
+    /// 0 properties, 1 connection string
+    in property <int> tab;
+    in property <int> focus-request;
+    /// Index in `kinds`; 0 is SQLite, all others are servers.
+    in-out property <int> kind;
+    in-out property <string> name;
+    in-out property <string> path;
+    in-out property <string> server;
+    /// 0 login of the server, 1 Windows user
+    in-out property <int> login;
+    in-out property <string> user;
+    in-out property <string> password;
+    in-out property <bool> save-password;
+    in property <bool> can-save-password;
+    in-out property <string> database;
+    in-out property <bool> trust;
+    in-out property <bool> read-only;
+    in-out property <string> conn-string;
+    in property <string> note;
+    callback filter-changed();
+    callback pick(int);
+    callback step(int);
+    callback new-connection();
+    callback toggle-favorite(int);
+    callback forget(int);
+    callback choose-tab(int);
+    callback string-edited();
+    callback browse();
+    callback new-file();
+}
+
 export global DialogState {
-    /// confirm, prompt, code, cell, table, index, queries, server, password, keys, about; empty: none.
+    /// confirm, prompt, code, cell, table, index, queries, connect, password, keys, about; empty: none.
     in-out property <string> open;
     in-out property <string> title;
     in-out property <string> text;
@@ -471,16 +527,10 @@ export global DialogState {
     in-out property <int> query-tab;
     in-out property <int> query-selected: -1;
     in-out property <string> search;
-    // server, password
-    in-out property <string> server;
-    /// 0 SQL Server login, 1 Windows user
-    in-out property <int> login;
-    in-out property <string> user;
+    // password
     in-out property <string> password;
     in-out property <bool> save-password;
     in property <bool> can-save-password;
-    in-out property <string> database;
-    in-out property <bool> trust;
     callback accept();
     callback other();
     callback cancel();

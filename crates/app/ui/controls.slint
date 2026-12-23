@@ -136,6 +136,9 @@ export component Field inherits Rectangle {
     callback edited(string);
     callback accepted();
     callback escaped();
+    /// Up and down move in a list, and not the cursor.
+    in property <bool> steps;
+    callback step(int);
     public function select-all() { input.select-all(); }
 
     height: 28px;
@@ -186,6 +189,10 @@ export component Field inherits Rectangle {
                 key-pressed(event) => {
                     if (event.text == Key.Escape) {
                         root.escaped();
+                        return accept;
+                    }
+                    if (root.steps && (event.text == Key.UpArrow || event.text == Key.DownArrow)) {
+                        root.step(event.text == Key.UpArrow ? -1 : 1);
                         return accept;
                     }
                     reject

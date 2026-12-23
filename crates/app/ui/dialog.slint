@@ -1,0 +1,93 @@
+import { Spinner } from "std-widgets.slint";
+import { DialogState, Theme } from "globals.slint";
+import { ToolButton } from "controls.slint";
+
+/// Dims the window, holds the content and the buttons.
+export component Dialog inherits Rectangle {
+    in property <length> dialog-width: 460px;
+    in property <length> dialog-height: 0px;
+    in property <bool> can-accept: true;
+    /// Enter in this dialog accepts it.
+    in property <bool> enter: true;
+    in property <bool> closes-only;
+    /// The dialog has a field that takes the keyboard.
+    in property <bool> has-field;
+    /// The dialog's keys work on when the focused field goes away.
+    public function take-focus() { keys.focus(); }
+    background: #00000066;
+    TouchArea { scroll-event => { accept } }
+    keys := FocusScope {
+        init => { if (!root.has-field) { self.focus(); } }
+        key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                DialogState.cancel();
+                return accept;
+            }
+            if (event.text == Key.Return && root.closes-only) {
+                DialogState.cancel();
+                return accept;
+            }
+            if (event.text == Key.Return && root.enter && root.can-accept && !DialogState.busy) {
+                DialogState.accept();
+                return accept;
+            }
+            // Keys must not reach what is behind the dialog.
+            event.text == Key.Tab || event.text == Key.Backtab ? reject : accept
+        }
+        panel := Rectangle {
+            width: min(dialog-width, root.width - 40px);
+            height: dialog-height > 0px ? min(dialog-height, root.height - 40px) : min(content.preferred-height, root.height - 40px);
+            background: Theme.panel;
+            border-color: Theme.field-stroke;
+            border-width: 1px;
+            border-radius: Theme.radius;
+            drop-shadow-blur: 24px;
+            drop-shadow-color: #00000050;
+            drop-shadow-offset-y: 6px;
+            content := VerticalLayout {
+                padding: 18px;
+                spacing: 12px;
+                Text {
+                    text: DialogState.title;
+                    font-size: 16px;
+                    font-weight: 600;
+                    color: Theme.text;
+                    overflow: elide;
+                }
+                @children
+                if DialogState.error != "": Text {
+                    text: DialogState.error;
+                    color: Theme.danger;
+                    wrap: word-wrap;
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    if DialogState.busy: VerticalLayout { alignment: center; Spinner { width: 18px; height: 18px; indeterminate: true; } }
+                    Rectangle { horizontal-stretch: 1; }
+                    if DialogState.other-action != "": ToolButton {
+                        text: DialogState.other-action;
+                        show-icon: false;
+                        framed: true;
+                        enabled: !DialogState.busy;
+                        clicked => { DialogState.other(); }
+                    }
+                    ToolButton {
+                        text: root.closes-only ? "Close" : "Cancel";
+                        show-icon: false;
+                        framed: true;
+                        clicked => { DialogState.cancel(); }
+                    }
+                    if !root.closes-only: ToolButton {
+                        text: DialogState.action;
+                        show-icon: false;
+                        primary: !DialogState.danger;
+                        framed: true;
+                        danger: DialogState.danger;
+                        enabled: root.can-accept && !DialogState.busy;
+                        clicked => { DialogState.accept(); }
+                    }
+                }
+            }
+        }
+    }
+}

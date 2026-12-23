@@ -89,7 +89,7 @@ pub fn action(a: &mut App, what: &str) {
     match what {
         "new-query" => query_ui::new(a),
         "open-file" => tree_ui::open_file(a),
-        "connect-server" => server_ui::add(a),
+        "connect" => connect_ui::open(a),
         "new-database" => tree_ui::new_database(a),
         "reopen" => tabs::reopen(a),
         "close-tab" => {

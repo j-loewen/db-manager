@@ -368,6 +368,7 @@ pub fn connect_with(a: &mut App, id: &str, result: dbm_drivers::Result<Loaded>) 
             if first {
                 conn.expanded |= !conn.databases.is_empty();
                 server_ui::after_login(a, id, true);
+                connect_ui::used(a, id);
                 retry_tabs(a, id);
             }
         }
@@ -416,12 +417,17 @@ pub fn open_path(a: &mut App, path: &Path) {
         a.save_connections();
     }
     connect(a, &c.id, true);
-    if let Some(i) = a.nodes.iter().position(|n| *n == Node::Conn(c.id.clone())) {
+    reveal(a, &c.id);
+}
+
+/// Selects it in the tree.
+pub fn reveal(a: &mut App, id: &str) {
+    if let Some(i) = a.nodes.iter().position(|n| matches!(n, Node::Conn(c) if c == id)) {
         select(a, i as i32);
     }
 }
 
-fn file_dialog(a: &App) -> rfd::AsyncFileDialog {
+pub fn file_dialog(a: &App) -> rfd::AsyncFileDialog {
     rfd::AsyncFileDialog::new()
         .set_parent(&a.ui().window().window_handle())
         .add_filter("SQLite databases", &["db", "db3", "sqlite", "sqlite3", "s3db", "sl3"])
@@ -510,7 +516,7 @@ pub fn action(a: &mut App, action: &str) {
         ("new-index", Node::Object(_, o)) => structure_ui::new_index(a, &conn, &o.full_name()),
         ("copy", Node::Object(_, o)) => a.copy(o.full_name()),
         ("definition", Node::Object(_, o)) => open_definition(a, &conn, &o),
-        ("edit", _) => server_ui::edit(a, &conn),
+        ("edit", _) => connect_ui::edit(a, &conn),
         ("copy", _) => {
             let c = a.connection(&conn);
             a.copy(match () {
@@ -525,10 +531,12 @@ pub fn action(a: &mut App, action: &str) {
         ("remove", _) => {
             let id = conn.clone();
             disconnect(a, &conn, move |a| {
-                let c = a.connection(&id);
-                a.connections.remove(&id);
+                // It stays in the list of the connect dialog.
+                let forgotten = a.connections.remove(&id);
                 a.save_connections();
-                server_ui::forget_password(a, &c);
+                for c in forgotten {
+                    server_ui::forget_password(a, &c);
+                }
             });
         }
         ("read-only", _) => {

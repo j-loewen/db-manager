@@ -1,5 +1,6 @@
 //! What DB Manager knows without a window or a database server.
 
+pub mod conn_string;
 pub mod connections;
 pub mod ddl;
 pub mod dialect;
