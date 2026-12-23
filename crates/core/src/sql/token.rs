@@ -108,6 +108,8 @@ fn next(s: &str, kind: DbKind) -> (TokenKind, usize) {
         '?' => (Param, run(s, 1, |c| c.is_ascii_digit())),
         ':' if word_start(n) || n.is_ascii_digit() => (Param, run(s, 1, word_part)),
         '@' if word_start(n) || n == '@' => (Param, run(s, 1, word_part)),
+        // Money: $1.50
+        '$' if kind == DbKind::SqlServer && n.is_ascii_digit() => (Number, 1 + number(&s[1..])),
         '$' if word_start(n) || n.is_ascii_digit() => (Param, run(s, 1, word_part)),
         _ if word_start(c) => (Word, run(s, 0, word_part)),
         _ => {

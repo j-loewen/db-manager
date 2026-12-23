@@ -173,6 +173,7 @@ fn run(step: &str) -> u64 {
         "wait" => return rest.parse().unwrap_or(100),
         "grid" => with(|a| table_ui::action(a, rest)),
         "tree" => with(|a| tree_ui::action(a, rest)),
+        "menu" => with(|a| menu::action(a, rest)),
         "open" => with(|a| tree_ui::open_path(a, Path::new(rest))),
         "theme" => ui.invoke_apply_theme(if rest == "dark" { 2 } else { 1 }),
         "echo" => println!("{rest}"),

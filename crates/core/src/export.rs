@@ -38,7 +38,7 @@ impl Format {
         match self {
             Format::Csv => Box::new(Csv { out, separator: if semicolon { ';' } else { ',' }, bom: true }),
             Format::Json => Box::new(Json { out, names: Vec::new(), first: true }),
-            Format::Sql => Box::new(Sql { out, kind, table: kind.quote(table), columns: String::new() }),
+            Format::Sql => Box::new(Sql { out, kind, table: kind.quote_table(table), columns: String::new() }),
         }
     }
 }
@@ -114,6 +114,7 @@ impl<W: Write + Send> RowSink for Json<W> {
                 Value::Null => serde_json::Value::Null,
                 Value::Int(i) => (*i).into(),
                 Value::Real(r) => (*r).into(),
+                // As text: a JSON number would lose digits in most readers.
                 Value::Blob(b) => hex(b).into(),
                 v => v.to_text().into(),
             };

@@ -10,6 +10,7 @@ use std::path::PathBuf;
 /// Shows a dialog of this kind with empty fields.
 pub fn open(a: &mut App, kind: &str, title: &str, text: &str, action: &str) {
     a.dialog = Dialog::default();
+    a.dialog_count += 1;
     a.cell = None;
     let ui = a.ui();
     let d = ui.global::<DialogState>();
@@ -29,6 +30,7 @@ pub fn open(a: &mut App, kind: &str, title: &str, text: &str, action: &str) {
 
 pub fn close(a: &mut App) {
     a.dialog = Dialog::default();
+    a.dialog_count += 1;
     a.cell = None;
     a.ui().global::<DialogState>().set_open(Default::default());
     tabs::focus(a);

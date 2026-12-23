@@ -2,6 +2,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod code;
+mod credential;
 mod dialogs;
 #[cfg(feature = "drive")]
 mod drive;
@@ -11,6 +12,7 @@ mod frame;
 mod grid;
 mod menu;
 mod query_ui;
+mod server_ui;
 mod settings_ui;
 mod state;
 mod structure_ui;
@@ -84,6 +86,7 @@ fn main() -> anyhow::Result<()> {
         filter_timer: Default::default(),
         clipboard: None,
         queries: Vec::new(),
+        dialog_count: 0,
     });
     wire(&ui);
     // Files given on the command line open beside what was open last time.
@@ -234,6 +237,7 @@ fn wire(ui: &MainWindow) {
     let s = ui.global::<AppState>();
     s.on_open_file(|| with(tree_ui::open_file));
     s.on_new_database(|| with(tree_ui::new_database));
+    s.on_connect_server(|| with(server_ui::add));
     s.on_new_query(|| with(query_ui::new));
     s.on_activate_tab(|i| with(|a| tabs::activate(a, at(i))));
     s.on_close_tab(|i| with(|a| tabs::close(a, at(i))));

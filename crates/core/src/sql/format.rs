@@ -2,10 +2,11 @@
 //! clause words alone on their line, their content indented below.
 
 use super::Unchanged;
+use super::batch::{batches, has_blocks};
 use super::minimize::can_touch;
 use super::split::{Verb, statements};
 use super::token::{Token, TokenKind, tokenize, unquote};
-use super::words::{Role, is_plain_name, roles};
+use super::words::{Role, is_plain_name, is_reserved_in, roles};
 use crate::dialect::{DbKind, Fold};
 use serde::{Deserialize, Serialize};
 
@@ -150,6 +151,64 @@ impl Default for FormatOptions {
 
 /// Formats the text, or says why it was left alone.
 pub fn format(sql: &str, kind: DbKind, options: &FormatOptions) -> Result<String, Unchanged> {
+    if kind != DbKind::SqlServer {
+        return format_text(sql, kind, options);
+    }
+    by_batch(sql, kind, |text| {
+        let code: Vec<Token> = tokenize(text, kind).into_iter().filter(Token::is_code).collect();
+        if has_blocks(text, &code, kind) {
+            let why = "Procedures and SQL with IF, WHILE or BEGIN cannot be formatted yet, so it was left as it is.";
+            return Err(Unchanged(why.into()));
+        }
+        format_text(text, kind, options)
+    })
+}
+
+/// Rewrites each batch; the GO lines between them stay. A batch that cannot
+/// be rewritten stays as it is, unless it is the only one.
+pub(super) fn by_batch(
+    sql: &str,
+    kind: DbKind,
+    rewrite: impl Fn(&str) -> Result<String, Unchanged>,
+) -> Result<String, Unchanged> {
+    let all = batches(sql, kind);
+    if all.is_empty() {
+        return Ok(sql.to_string());
+    }
+    let mut out = String::with_capacity(sql.len());
+    let mut done = 0;
+    let mut add = |text: &str| {
+        if !text.trim().is_empty() {
+            if !out.is_empty() {
+                out.push('\n');
+            }
+            out.push_str(text.trim());
+        }
+    };
+    let (mut changed, mut why) = (false, None);
+    for b in &all {
+        add(&sql[done..b.range.start]);
+        let text = &sql[b.range.clone()];
+        match rewrite(text) {
+            Ok(new) => {
+                changed = true;
+                add(&new);
+            }
+            Err(e) => {
+                why = Some(e);
+                add(text);
+            }
+        }
+        done = b.range.end;
+    }
+    add(&sql[done..]);
+    match why {
+        Some(e) if !changed => Err(e),
+        _ => Ok(out),
+    }
+}
+
+fn format_text(sql: &str, kind: DbKind, options: &FormatOptions) -> Result<String, Unchanged> {
     let toks = prepare(sql, kind, options);
     if toks.iter().all(|t| t.kind == TokenKind::Space) {
         return Ok(sql.to_string());
@@ -208,7 +267,7 @@ fn cased(text: &str, case: Case) -> String {
 fn prepare(sql: &str, kind: DbKind, o: &FormatOptions) -> Vec<Tok> {
     let all = tokenize(sql, kind);
     let code: Vec<Token> = all.iter().copied().filter(Token::is_code).collect();
-    let roles = roles(sql, &code);
+    let roles = roles(sql, &code, kind);
     let mut out: Vec<Tok> = Vec::with_capacity(code.len() + 1);
     let mut comments = Vec::new();
     let mut line_start = true;
@@ -309,7 +368,11 @@ fn name(text: &str, token: TokenKind, kind: DbKind, o: &FormatOptions) -> String
     let keep_style = kind == DbKind::Sqlite && text.starts_with('"');
     let cased_inner = if fold == Fold::No { case(&inner) } else { inner.clone() };
     match o.quotes {
-        Quotes::No if !keep_style && is_plain_name(&inner) && folded(&inner) == inner => cased_inner,
+        Quotes::No
+            if !keep_style && is_plain_name(&inner) && !is_reserved_in(&inner, kind) && folded(&inner) == inner =>
+        {
+            cased_inner
+        }
         Quotes::Yes if !keep_style => kind.quote(&cased_inner),
         _ => {
             let (open, close) = (&text[..1], &text[text.len() - 1..]);
@@ -621,6 +684,12 @@ impl<'a> Printer<'a> {
                 }
                 if self.word(i + n) == "TOP" {
                     n = self.step(i + n + 1) - i;
+                    if self.word(i + n) == "PERCENT" {
+                        n += 1;
+                    }
+                    if self.word(i + n) == "WITH" && self.word(i + n + 1) == "TIES" {
+                        n += 2;
+                    }
                 }
                 (Head::Select, n)
             }
@@ -636,7 +705,7 @@ impl<'a> Printer<'a> {
             "DELETE" => (Head::Delete, 1),
             "UNION" => (Head::Union, if next == "ALL" { 2 } else { 1 }),
             "INTERSECT" | "EXCEPT" | "MINUS" => (Head::Union, if next == "ALL" { 2 } else { 1 }),
-            "LIMIT" | "FETCH" | "WINDOW" => (Head::Line, 1),
+            "LIMIT" | "FETCH" | "WINDOW" | "OPTION" => (Head::Line, 1),
             "FOR" if i > start => (Head::Line, 1),
             "OFFSET" if !matches!(self.t[..i].last(), Some(t) if t.kind == TokenKind::Number || t.kind == TokenKind::Param) => {
                 (Head::Line, 1)
@@ -1062,7 +1131,7 @@ impl<'a> Printer<'a> {
                 token
             })
             .collect();
-        for (n, piece) in statements(&text, &code, true).into_iter().enumerate() {
+        for (n, piece) in statements(&text, &code, true, self.kind).into_iter().enumerate() {
             if n > 0 {
                 self.gap = Gap::Lines(self.o.blank_lines + 1, 0);
                 self.level = 0;
@@ -1203,6 +1272,24 @@ WHERE
         assert_eq!(f(sloppy), &STYLE[STYLE.find("SELECT").unwrap()..]);
         // The invalid comma of a half-written statement stays where it is.
         assert_eq!(f("update t set a=1, where b=2"), "UPDATE [t] SET\n\t[a] = 1,\nWHERE\n\t[b] = 2");
+    }
+
+    #[test]
+    fn sql_server() {
+        let o = FormatOptions::default();
+        let f = |s: &str| format(s, DbKind::SqlServer, &o).unwrap();
+        assert_eq!(f(STYLE), STYLE);
+        assert_eq!(
+            f(
+                "select top 10 a from dbo.t with (nolock) where b=@x option (recompile)\ngo\n\nset nocount on declare @x int=1 select @x\nGO 2 -- twice\n"
+            ),
+            "SELECT TOP 10\n\t[a]\nFROM\n\t[dbo].[t] WITH (nolock)\nWHERE\n\t[b] = @x\nOPTION (recompile)\ngo\n\
+             SET nocount ON\n\nDECLARE @x int = 1\n\nSELECT\n\t@x\nGO 2 -- twice"
+        );
+        let block = "if @a = 1 begin select 1 end";
+        assert!(format(block, DbKind::SqlServer, &o).is_err());
+        assert_eq!(f(&format!("{block}\nGO\nselect 1")), format!("{block}\nGO\nSELECT\n\t1"));
+        assert_eq!(minimize("SELECT\n\t1\nGO\nSELECT 2", DbKind::SqlServer).unwrap(), "SELECT 1\nGO\nSELECT 2");
     }
 
     #[test]

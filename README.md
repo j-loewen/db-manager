@@ -1,13 +1,16 @@
 # DB Manager
 
 A fast, simple desktop app to browse, query and edit databases. Written in
-Rust with [Slint](https://slint.dev). Runs on Windows; SQLite is supported
-now. SQL Server, Oracle, PostgreSQL and MySQL are planned, in that order.
+Rust with [Slint](https://slint.dev). Runs on Windows; SQLite and SQL Server
+are supported now. Oracle, PostgreSQL and MySQL are planned, in that order.
 
 ## What it does
 
 - **Browse:** open a file, drop it on the window or pass it on the command
   line. Tables open at once, whatever their size. Click a header to sort.
+- **SQL Server:** File → Connect to SQL Server, with a SQL Server login or your
+  Windows user. The tree lists all databases of the server, or only one if you
+  name it. Passwords are kept in Windows Credential Manager, never in a file.
 - **Filter** (Ctrl+F): type below a column. Plain text finds what contains it;
   `=x`, `<>x`, `>5`, `<=5`, `null` and `not null` also work.
 - **Edit:** changes are collected and highlighted. **Save** writes them in one
@@ -41,11 +44,16 @@ now. SQL Server, Oracle, PostgreSQL and MySQL are planned, in that order.
 
 ## Good to know
 
-- Foreign keys are enforced for everything the app does. SQLite itself leaves
+- SQLite: foreign keys are enforced for everything the app does. SQLite itself leaves
   them off by default, so a change that other tools allow can fail here.
 - Tables without a usable key, and views, are read-only. The tab says why.
-- The type or constraints of an existing column cannot be changed: SQLite
-  would have to rebuild the whole table.
+- The type or constraints of an existing column cannot be changed here.
+- SQL Server: test servers often have a certificate that Windows does not
+  know. Turn on "Trust the server's certificate" for those only.
+- SQL Server: `GO` separates batches, as in Management Studio. After an error
+  the next batches still run.
+- The formatter leaves procedures and SQL with `IF`, `WHILE` or `BEGIN` as
+  they are, and says so.
 - The formatter leaves double-quoted names as they are, because SQLite may
   read them as text.
 - The SQL editor has no support for input methods (Chinese, Japanese, Korean).
@@ -61,6 +69,13 @@ folder, for example for tests.
 cargo run -p db-manager -- <file>
 cargo test --workspace
 cargo clippy --workspace --all-targets --all-features -- -D warnings
+```
+
+The tests for SQL Server need a server and create the database
+`db_manager_test` on it. Without this variable they do nothing:
+
+```
+DB_MANAGER_TEST_MSSQL='server|user|password'
 ```
 
 | Crate | |

@@ -6,10 +6,19 @@ pub enum ObjectKind {
     View,
     Index,
     Trigger,
+    Procedure,
+    Function,
 }
 
 impl ObjectKind {
-    pub const ALL: [ObjectKind; 4] = [ObjectKind::Table, ObjectKind::View, ObjectKind::Index, ObjectKind::Trigger];
+    pub const ALL: [ObjectKind; 6] = [
+        ObjectKind::Table,
+        ObjectKind::View,
+        ObjectKind::Procedure,
+        ObjectKind::Function,
+        ObjectKind::Index,
+        ObjectKind::Trigger,
+    ];
 
     /// "table", as in SQL.
     pub fn word(self) -> &'static str {
@@ -18,6 +27,8 @@ impl ObjectKind {
             ObjectKind::View => "view",
             ObjectKind::Index => "index",
             ObjectKind::Trigger => "trigger",
+            ObjectKind::Procedure => "procedure",
+            ObjectKind::Function => "function",
         }
     }
 
@@ -27,6 +38,8 @@ impl ObjectKind {
             ObjectKind::View => "Views",
             ObjectKind::Index => "Indexes",
             ObjectKind::Trigger => "Triggers",
+            ObjectKind::Procedure => "Procedures",
+            ObjectKind::Function => "Functions",
         }
     }
 
@@ -42,8 +55,52 @@ pub struct ObjectInfo {
     /// The schema, for databases that have them.
     pub schema: Option<String>,
     pub name: String,
-    /// The table of an index or trigger.
+    /// The table of an index or trigger, as a full name.
     pub parent: String,
+}
+
+impl ObjectInfo {
+    pub fn full_name(&self) -> String {
+        full_name(self.schema.as_deref(), &self.name)
+    }
+}
+
+/// "dbo.Orders"; parts that hold a dot or bracket stand in brackets. This is
+/// how tables are named in the window and between its parts.
+pub fn full_name(schema: Option<&str>, name: &str) -> String {
+    let Some(schema) = schema else { return name.to_string() };
+    let plain = |s: &str| !s.contains(['.', '[', ']']);
+    if plain(schema) && plain(name) {
+        format!("{schema}.{name}")
+    } else {
+        format!("[{}].[{}]", schema.replace(']', "]]"), name.replace(']', "]]"))
+    }
+}
+
+/// Schema and name out of a full name.
+pub fn split_name(full: &str) -> (Option<String>, String) {
+    let mut parts = vec![String::new()];
+    let mut quoted = false;
+    let mut second = false;
+    let mut chars = full.trim().chars().peekable();
+    while let Some(c) = chars.next() {
+        let last = parts.last_mut().expect("never empty");
+        match c {
+            '[' if !quoted && last.is_empty() => quoted = true,
+            ']' if quoted && chars.peek() == Some(&']') => {
+                chars.next();
+                last.push(']');
+            }
+            ']' if quoted => quoted = false,
+            '.' if !quoted && !second => {
+                second = true;
+                parts.push(String::new());
+            }
+            c => last.push(c),
+        }
+    }
+    let name = parts.pop().unwrap_or_default();
+    (parts.pop().filter(|s| !s.is_empty()), name)
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -58,6 +115,17 @@ pub struct ColumnInfo {
     pub key: u32,
     /// Computed by the database; cannot be edited.
     pub generated: bool,
+    /// Numbered by the database (IDENTITY); cannot be edited either.
+    pub auto: bool,
+    /// The constraint that holds the default, for databases that name it.
+    pub default_name: Option<String>,
+}
+
+impl ColumnInfo {
+    /// "nvarchar" of "nvarchar(50)", in small letters.
+    pub fn base_type(&self) -> String {
+        self.type_name.split('(').next().unwrap_or_default().trim().to_lowercase()
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -106,10 +174,35 @@ pub struct TableInfo {
 }
 
 impl TableInfo {
+    pub fn full_name(&self) -> String {
+        full_name(self.schema.as_deref(), &self.name)
+    }
+
     pub fn editable(&self) -> Result<(), &str> {
         match &self.identity {
             Identity::None(why) => Err(why),
             _ => Ok(()),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn full_names() {
+        for (schema, name, full) in [
+            (Some("dbo"), "Orders", "dbo.Orders"),
+            (Some("dbo"), "a.b", "[dbo].[a.b]"),
+            (Some("my schema"), "x]y", "[my schema].[x]]y]"),
+        ] {
+            assert_eq!(full_name(schema, name), full);
+            assert_eq!(split_name(full), (schema.map(String::from), name.to_string()));
+        }
+        assert_eq!(split_name("Orders"), (None, "Orders".into()));
+        assert_eq!(full_name(None, "a.b"), "a.b");
+        assert_eq!(crate::DbKind::SqlServer.quote_table("dbo.Order Lines"), "[dbo].[Order Lines]");
+        assert_eq!(crate::DbKind::Sqlite.quote_table("a.b"), "[a.b]");
     }
 }

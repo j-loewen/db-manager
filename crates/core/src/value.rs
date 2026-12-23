@@ -11,6 +11,8 @@ pub enum Value {
     Null,
     Int(i64),
     Real(f64),
+    /// An exact number, as its digits.
+    Decimal(String),
     Text(String),
     Blob(Vec<u8>),
     /// The start of a long text or BLOB.
@@ -36,7 +38,7 @@ impl Value {
     }
 
     pub fn is_number(&self) -> bool {
-        matches!(self, Value::Int(_) | Value::Real(_))
+        matches!(self, Value::Int(_) | Value::Real(_) | Value::Decimal(_))
     }
 
     pub fn is_blob(&self) -> bool {
@@ -49,7 +51,7 @@ impl Value {
             Value::Null => "".into(),
             Value::Int(i) => i.to_string().into(),
             Value::Real(r) => real(*r).into(),
-            Value::Text(s) => s.as_str().into(),
+            Value::Decimal(s) | Value::Text(s) => s.as_str().into(),
             Value::Blob(b) => format!("0x{}", hex(b)).into(),
             Value::Big { text: true, head, .. } => String::from_utf8_lossy(head),
             Value::Big { text: false, head, .. } => format!("0x{}", hex(head)).into(),
@@ -109,6 +111,22 @@ impl Value {
                 Some(v) => v,
                 None => Value::text(text),
             },
+            Affinity::Decimal if text.trim().is_empty() => Value::Null,
+            Affinity::Decimal => {
+                let t = text.trim();
+                let t = t.strip_prefix('+').unwrap_or(t);
+                let digits = t.strip_prefix('-').unwrap_or(t);
+                let plain = digits.chars().any(|c| c.is_ascii_digit())
+                    && digits.chars().all(|c| c.is_ascii_digit() || c == '.')
+                    && digits.matches('.').count() < 2;
+                if plain { Value::Decimal(t.into()) } else { number(true).unwrap_or_else(|| Value::text(text)) }
+            }
+            Affinity::Binary if text.trim().is_empty() => Value::Null,
+            Affinity::Binary => {
+                let t = text.trim();
+                let hex = t.strip_prefix("0x").or_else(|| t.strip_prefix("0X"));
+                hex.and_then(unhex).map_or_else(|| Value::text(text), Value::Blob)
+            }
             Affinity::None => match old {
                 Some(Value::Text(_) | Value::Big { text: true, .. }) => Value::text(text),
                 // Only what reads back the same becomes a number ("007" does not).
@@ -126,6 +144,10 @@ pub enum Affinity {
     Integer,
     Real,
     Numeric,
+    /// Exact numbers of the typed databases.
+    Decimal,
+    /// Bytes, typed as `0x01FF`.
+    Binary,
     #[default]
     None,
 }
@@ -148,8 +170,20 @@ impl Affinity {
         }
     }
 
+    /// By the type's name, without length: `decimal`, `nvarchar`.
+    pub fn of_sqlserver_type(base: &str) -> Affinity {
+        match base {
+            "bit" | "tinyint" | "smallint" | "int" | "bigint" => Affinity::Integer,
+            "decimal" | "numeric" | "money" | "smallmoney" => Affinity::Decimal,
+            "float" | "real" => Affinity::Real,
+            "binary" | "varbinary" | "image" | "timestamp" | "rowversion" => Affinity::Binary,
+            "sql_variant" => Affinity::None,
+            _ => Affinity::Text,
+        }
+    }
+
     pub fn is_number(self) -> bool {
-        matches!(self, Affinity::Integer | Affinity::Real | Affinity::Numeric)
+        matches!(self, Affinity::Integer | Affinity::Real | Affinity::Numeric | Affinity::Decimal)
     }
 }
 
@@ -172,6 +206,13 @@ pub fn hex(bytes: &[u8]) -> String {
         let _ = write!(s, "{b:02X}");
     }
     s
+}
+
+/// The bytes of hexadecimal digits.
+pub fn unhex(s: &str) -> Option<Vec<u8>> {
+    let digits: Option<Vec<u8>> = s.chars().map(|c| c.to_digit(16).map(|d| d as u8)).collect();
+    let digits = digits.filter(|d| d.len().is_multiple_of(2))?;
+    Some(digits.chunks(2).map(|p| p[0] << 4 | p[1]).collect())
 }
 
 pub fn size(bytes: usize) -> String {
@@ -200,6 +241,13 @@ mod tests {
         assert_eq!(p("9223372036854775807", Integer), Value::Int(i64::MAX));
         assert_eq!(p("12345678901234567890", Integer), Value::text("12345678901234567890"));
         assert_eq!(p("nan", Real), Value::text("nan"));
+        assert_eq!(
+            p(" -12345678901234567890.10 ", Affinity::Decimal),
+            Value::Decimal("-12345678901234567890.10".into())
+        );
+        assert_eq!(p("1.2.3", Affinity::Decimal), Value::text("1.2.3"));
+        assert_eq!(p("0x01ff", Affinity::Binary), Value::Blob(vec![1, 255]));
+        assert_eq!(p("0x1", Affinity::Binary), Value::text("0x1"));
         assert_eq!(p("007", Affinity::None), Value::text("007"));
         assert_eq!(p("7", Affinity::None), Value::Int(7));
         assert_eq!(Value::parse("7", Affinity::None, Some(&Value::text("a"))), Value::text("7"));

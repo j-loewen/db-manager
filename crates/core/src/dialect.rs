@@ -1,8 +1,8 @@
 use crate::value::{Value, hex, real};
 use serde::{Deserialize, Serialize};
 
-/// The database types DB Manager knows. Only SQLite has a driver so far; the
-/// others are here because the SQL tools already tell them apart.
+/// The database types DB Manager knows. SQLite and SQL Server have a driver;
+/// the others are here because the SQL tools already tell them apart.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum DbKind {
     #[default]
@@ -65,6 +65,22 @@ impl DbKind {
         }
     }
 
+    /// Reached over the network, with a login.
+    pub fn is_server(self) -> bool {
+        self != DbKind::Sqlite
+    }
+
+    /// A table as [`crate::schema::full_name`] writes it, in quotes.
+    pub fn quote_table(self, full: &str) -> String {
+        if !self.is_server() {
+            return self.quote(full);
+        }
+        match crate::schema::split_name(full) {
+            (Some(schema), name) => format!("{}.{}", self.quote(&schema), self.quote(&name)),
+            (None, name) => self.quote(&name),
+        }
+    }
+
     /// The n-th parameter, from 1.
     pub fn param(self, n: usize) -> String {
         match self {
@@ -84,6 +100,7 @@ impl DbKind {
             Value::Real(r) if r.is_infinite() => if *r > 0.0 { "9e999" } else { "-9e999" }.into(),
             Value::Real(r) if r.is_nan() => "NULL".into(),
             Value::Real(r) => real(*r),
+            Value::Decimal(d) => d.clone(),
             Value::Text(s) => self.string(s),
             Value::Blob(b) => self.blob(b),
             Value::Big { text: true, head, .. } => self.string(&format!("{}…", String::from_utf8_lossy(head))),
@@ -115,6 +132,20 @@ impl DbKind {
     pub fn types(self) -> &'static [&'static str] {
         match self {
             DbKind::Sqlite => &["INTEGER", "TEXT", "REAL", "NUMERIC", "BLOB", "DATE", "DATETIME", "BOOLEAN"],
+            DbKind::SqlServer => &[
+                "int",
+                "bigint",
+                "nvarchar(100)",
+                "nvarchar(max)",
+                "varchar(100)",
+                "decimal(18,2)",
+                "float",
+                "bit",
+                "date",
+                "datetime2",
+                "uniqueidentifier",
+                "varbinary(max)",
+            ],
             _ => &[],
         }
     }

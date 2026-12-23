@@ -1,7 +1,7 @@
 //! SQL for changing the structure of a database.
 
 use crate::dialect::DbKind;
-use crate::schema::ObjectKind;
+use crate::schema::{ObjectInfo, ObjectKind};
 
 /// A column in the "New table" and "Add column" dialogs.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -23,7 +23,11 @@ fn default(kind: DbKind, text: &str) -> String {
     let sql = t.parse::<f64>().is_ok_and(f64::is_finite)
         || matches!(word.as_str(), "NULL" | "TRUE" | "FALSE" | "CURRENT_TIMESTAMP" | "CURRENT_DATE" | "CURRENT_TIME")
         || (t.len() > 1 && t.starts_with('\'') && t.ends_with('\''))
-        || (t.starts_with('(') && t.ends_with(')'));
+        || (t.starts_with('(') && t.ends_with(')'))
+        // GETDATE() and the like.
+        || (kind.is_server()
+            && t.ends_with(')')
+            && t.split('(').next().is_some_and(|f| !f.is_empty() && f.chars().all(|c| c.is_alphanumeric() || c == '_')));
     if sql { t.to_string() } else { kind.literal(&crate::Value::text(t)) }
 }
 
@@ -74,7 +78,7 @@ pub fn create_table(kind: DbKind, name: &str, columns: &[NewColumn]) -> Result<S
         let names: Vec<String> = keys.iter().map(|c| kind.quote(c.name.trim())).collect();
         lines.push(format!("PRIMARY KEY ({})", names.join(", ")));
     }
-    Ok(format!("CREATE TABLE {} (\n\t{}\n)", kind.quote(name.trim()), lines.join(",\n\t")))
+    Ok(format!("CREATE TABLE {} (\n\t{}\n)", kind.quote_table(name.trim()), lines.join(",\n\t")))
 }
 
 pub fn add_column(kind: DbKind, table: &str, c: &NewColumn) -> Result<String, String> {
@@ -88,29 +92,66 @@ pub fn add_column(kind: DbKind, table: &str, c: &NewColumn) -> Result<String, St
             return Err("A column that must not be NULL needs a default for the existing rows.".into());
         }
     }
-    Ok(format!("ALTER TABLE {} ADD COLUMN {}", kind.quote(table), column(kind, c, false)))
+    if kind == DbKind::SqlServer {
+        let sql = column(kind, c, c.key);
+        return Ok(format!("ALTER TABLE {} ADD {sql}", kind.quote_table(table)));
+    }
+    Ok(format!("ALTER TABLE {} ADD COLUMN {}", kind.quote_table(table), column(kind, c, false)))
+}
+
+/// The new name is taken as it is, without quotes and schema.
+fn sp_rename(kind: DbKind, old: &str, new: &str, what: &str) -> String {
+    let text = |s: &str| kind.literal(&crate::Value::text(s));
+    format!("EXEC sp_rename {}, {}{what}", text(old), text(new.trim()))
 }
 
 pub fn rename_column(kind: DbKind, table: &str, from: &str, to: &str) -> Result<String, String> {
     if to.trim().is_empty() {
         return Err("The column needs a name.".into());
     }
-    Ok(format!("ALTER TABLE {} RENAME COLUMN {} TO {}", kind.quote(table), kind.quote(from), kind.quote(to.trim())))
+    if kind == DbKind::SqlServer {
+        let old = format!("{}.{}", kind.quote_table(table), kind.quote(from));
+        return Ok(sp_rename(kind, &old, to, ", 'COLUMN'"));
+    }
+    Ok(format!(
+        "ALTER TABLE {} RENAME COLUMN {} TO {}",
+        kind.quote_table(table),
+        kind.quote(from),
+        kind.quote(to.trim())
+    ))
 }
 
-pub fn drop_column(kind: DbKind, table: &str, name: &str) -> String {
-    format!("ALTER TABLE {} DROP COLUMN {}", kind.quote(table), kind.quote(name))
+/// `constraint` holds the column's default and has to go first.
+pub fn drop_column(kind: DbKind, table: &str, name: &str, constraint: Option<&str>) -> String {
+    if let (DbKind::SqlServer, Some(c)) = (kind, constraint) {
+        return format!(
+            "ALTER TABLE {} DROP CONSTRAINT {}, COLUMN {}",
+            kind.quote_table(table),
+            kind.quote(c),
+            kind.quote(name)
+        );
+    }
+    format!("ALTER TABLE {} DROP COLUMN {}", kind.quote_table(table), kind.quote(name))
 }
 
 pub fn rename_table(kind: DbKind, from: &str, to: &str) -> Result<String, String> {
     if to.trim().is_empty() {
         return Err("The table needs a name.".into());
     }
+    if kind == DbKind::SqlServer {
+        return Ok(sp_rename(kind, &kind.quote_table(from), to, ""));
+    }
     Ok(format!("ALTER TABLE {} RENAME TO {}", kind.quote(from), kind.quote(to.trim())))
 }
 
-pub fn drop_object(kind: DbKind, object: ObjectKind, name: &str) -> String {
-    format!("DROP {} {}", object.word().to_uppercase(), kind.quote(name))
+pub fn drop_object(kind: DbKind, o: &ObjectInfo) -> String {
+    let what = o.kind.word().to_uppercase();
+    match o.kind {
+        ObjectKind::Index if kind == DbKind::SqlServer => {
+            format!("DROP INDEX {} ON {}", kind.quote(&o.name), kind.quote_table(&o.parent))
+        }
+        _ => format!("DROP {what} {}", kind.quote_table(&o.full_name())),
+    }
 }
 
 pub fn create_index(kind: DbKind, name: &str, table: &str, columns: &[String], unique: bool) -> Result<String, String> {
@@ -125,7 +166,7 @@ pub fn create_index(kind: DbKind, name: &str, table: &str, columns: &[String], u
         "CREATE {}INDEX {} ON {} ({})",
         if unique { "UNIQUE " } else { "" },
         kind.quote(name.trim()),
-        kind.quote(table),
+        kind.quote_table(table),
         cols.join(", ")
     ))
 }
@@ -158,6 +199,30 @@ mod tests {
             create_index(k, "i", "t", &["a".into(), "b".into()], true).unwrap(),
             "CREATE UNIQUE INDEX [i] ON [t] ([a], [b])"
         );
-        assert_eq!(drop_object(k, ObjectKind::View, "v"), "DROP VIEW [v]");
+        let o = |kind, name: &str| ObjectInfo { kind, schema: None, name: name.into(), parent: "dbo.t".into() };
+        assert_eq!(drop_object(k, &o(ObjectKind::View, "v")), "DROP VIEW [v]");
+        assert_eq!(drop_object(DbKind::SqlServer, &o(ObjectKind::Index, "i")), "DROP INDEX [i] ON [dbo].[t]");
+    }
+
+    #[test]
+    fn for_sql_server() {
+        let k = DbKind::SqlServer;
+        let at = NewColumn {
+            name: "at".into(),
+            type_name: "datetime2".into(),
+            not_null: true,
+            default: "GETDATE()".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            add_column(k, "dbo.t", &at).unwrap(),
+            "ALTER TABLE [dbo].[t] ADD [at] datetime2 NOT NULL DEFAULT GETDATE()"
+        );
+        assert_eq!(rename_column(k, "dbo.t", "a", "b'c").unwrap(), "EXEC sp_rename '[dbo].[t].[a]', 'b''c', 'COLUMN'");
+        assert_eq!(rename_table(k, "dbo.t", "u").unwrap(), "EXEC sp_rename '[dbo].[t]', 'u'");
+        assert_eq!(
+            drop_column(k, "dbo.t", "a", Some("DF_1")),
+            "ALTER TABLE [dbo].[t] DROP CONSTRAINT [DF_1], COLUMN [a]"
+        );
     }
 }

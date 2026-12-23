@@ -1,5 +1,5 @@
 use super::Unchanged;
-use super::format::one_line_spaces;
+use super::format::{by_batch, one_line_spaces};
 use super::token::{Token, TokenKind, tokenize};
 use crate::dialect::DbKind;
 
@@ -10,6 +10,13 @@ pub(super) fn is_hint(comment: &str) -> bool {
 
 /// The text on one line with normal spaces, without comments.
 pub fn minimize(sql: &str, kind: DbKind) -> Result<String, Unchanged> {
+    match kind {
+        DbKind::SqlServer => by_batch(sql, kind, |text| one_line(text, kind)),
+        _ => one_line(sql, kind),
+    }
+}
+
+fn one_line(sql: &str, kind: DbKind) -> Result<String, Unchanged> {
     let tokens = tokenize(sql, kind);
     let keep: Vec<&Token> = tokens.iter().filter(|t| t.is_code() || (t.is_comment() && is_hint(t.text(sql)))).collect();
     let mut spaces = one_line_spaces(sql, kind).into_iter();

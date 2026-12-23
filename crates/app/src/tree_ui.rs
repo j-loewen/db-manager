@@ -2,9 +2,10 @@
 
 use crate::state::*;
 use crate::*;
+use dbm_core::Connection;
 use dbm_core::ddl;
 use dbm_core::schema::{ObjectInfo, ObjectKind};
-use dbm_drivers::Session;
+use dbm_drivers::{DatabaseInfo, Session};
 use slint::{ModelRc, VecModel};
 use std::path::Path;
 use std::sync::Arc;
@@ -25,85 +26,129 @@ impl Node {
     }
 }
 
+/// "shop.db", or "shop · server" for a database on a server.
+pub fn label(a: &App, id: &str) -> String {
+    let c = a.connection(id);
+    if c.kind.is_server() && !c.database.is_empty() { format!("{} · {}", c.database, c.name) } else { c.name }
+}
+
+/// The rows of the tree while it is put together.
+struct Rows<'a> {
+    a: &'a App,
+    filter: String,
+    nodes: Vec<Node>,
+    rows: Vec<TreeRow>,
+}
+
+impl Rows<'_> {
+    fn add(&mut self, node: Node, row: TreeRow) {
+        self.nodes.push(node);
+        self.rows.push(row);
+    }
+
+    /// Whether something in it is found.
+    fn matches(&self, s: &Conn) -> bool {
+        s.objects.iter().any(|o| o.full_name().to_lowercase().contains(&self.filter))
+    }
+
+    /// A connection, or a database of a server, with what is below it.
+    fn conn(&mut self, id: &str, name: &str, icon: &str, level: i32, system: bool) {
+        let empty = Conn::default();
+        let s = self.a.conns.get(id).unwrap_or(&empty);
+        let open = matches!(s.link, Link::Open(_));
+        let searching = !self.filter.is_empty();
+        let child = |name: &str| format!("{id}/{name}");
+        let inside =
+            |r: &Self| s.databases.iter().any(|d| r.a.conns.get(&child(&d.name)).is_some_and(|c| r.matches(c)));
+        if searching && (!open || (level > 0 && !self.matches(s)) || (!s.databases.is_empty() && !inside(self))) {
+            return;
+        }
+        let expanded = s.expanded || searching;
+        let read_only = level == 0 && self.a.read_only(id);
+        self.add(
+            Node::Conn(id.into()),
+            TreeRow {
+                icon: icon.into(),
+                text: name.into(),
+                detail: if read_only { "read-only" } else { "" }.into(),
+                level,
+                expandable: true,
+                expanded,
+                busy: matches!(s.link, Link::Opening),
+                error: false,
+                dimmed: if level == 0 { !open } else { system },
+            },
+        );
+        if !expanded {
+            return;
+        }
+        if let Link::Failed(e) = &s.link {
+            let row = TreeRow {
+                icon: "info".into(),
+                text: e.as_str().into(),
+                level: level + 1,
+                error: true,
+                ..Default::default()
+            };
+            self.add(Node::Info(id.into()), row);
+        }
+        if !open {
+            return;
+        }
+        for d in &s.databases {
+            self.conn(&child(&d.name), &d.name, "database", level + 1, d.system);
+        }
+        if s.databases.is_empty() {
+            self.objects(id, s, level + 1);
+        }
+    }
+
+    fn objects(&mut self, id: &str, s: &Conn, level: i32) {
+        let searching = !self.filter.is_empty();
+        for kind in ObjectKind::ALL {
+            let found = |o: &&ObjectInfo| !searching || o.full_name().to_lowercase().contains(&self.filter);
+            let all: Vec<&ObjectInfo> = s.objects.iter().filter(|o| o.kind == kind).filter(found).collect();
+            if all.is_empty() && (kind != ObjectKind::Table || searching) {
+                continue;
+            }
+            // While searching, tables and views are what is looked for.
+            let expanded = s.groups.contains(&kind) || (searching && kind.has_rows());
+            self.add(
+                Node::Group(id.into(), kind),
+                TreeRow {
+                    icon: "folder".into(),
+                    text: kind.plural().into(),
+                    detail: all.len().to_string().into(),
+                    level,
+                    expandable: true,
+                    expanded,
+                    ..Default::default()
+                },
+            );
+            for o in all.into_iter().filter(|_| expanded) {
+                let row = TreeRow {
+                    icon: kind.word().into(),
+                    text: o.full_name().into(),
+                    detail: o.parent.as_str().into(),
+                    level: level + 1,
+                    ..Default::default()
+                };
+                self.add(Node::Object(id.into(), o.clone()), row);
+            }
+        }
+    }
+}
+
 pub fn show(a: &mut App) {
     let ui = a.ui();
     let state = ui.global::<TreeState>();
     let selected = usize::try_from(state.get_selected()).ok().and_then(|i| a.nodes.get(i)).cloned();
-    let filter = state.get_filter().to_lowercase();
-    let filter = filter.trim();
-    let mut nodes = Vec::new();
-    let mut rows = Vec::new();
+    let filter = state.get_filter().trim().to_lowercase();
+    let mut tree = Rows { a, filter, nodes: Vec::new(), rows: Vec::new() };
     for c in &a.connections.connections {
-        let empty = Conn::default();
-        let s = a.conns.get(&c.id).unwrap_or(&empty);
-        let open = matches!(s.link, Link::Open(_));
-        if !filter.is_empty() && !open {
-            continue;
-        }
-        let expanded = s.expanded || !filter.is_empty();
-        nodes.push(Node::Conn(c.id.clone()));
-        rows.push(TreeRow {
-            icon: "database".into(),
-            text: c.name.as_str().into(),
-            detail: if a.read_only(&c.id) { "read-only".into() } else { Default::default() },
-            level: 0,
-            expandable: true,
-            expanded,
-            busy: matches!(s.link, Link::Opening),
-            error: false,
-            dimmed: !open,
-        });
-        if !expanded {
-            continue;
-        }
-        if let Link::Failed(e) = &s.link {
-            nodes.push(Node::Info(c.id.clone()));
-            rows.push(TreeRow {
-                icon: "info".into(),
-                text: e.as_str().into(),
-                level: 1,
-                error: true,
-                ..Default::default()
-            });
-        }
-        if !open {
-            continue;
-        }
-        for kind in ObjectKind::ALL {
-            let all: Vec<&ObjectInfo> = s
-                .objects
-                .iter()
-                .filter(|o| o.kind == kind && (filter.is_empty() || o.name.to_lowercase().contains(filter)))
-                .collect();
-            if all.is_empty() && (kind != ObjectKind::Table || !filter.is_empty()) {
-                continue;
-            }
-            // While searching, tables and views are what is looked for.
-            let expanded = s.groups.contains(&kind) || (!filter.is_empty() && kind.has_rows());
-            nodes.push(Node::Group(c.id.clone(), kind));
-            rows.push(TreeRow {
-                icon: "folder".into(),
-                text: kind.plural().into(),
-                detail: all.len().to_string().into(),
-                level: 1,
-                expandable: true,
-                expanded,
-                ..Default::default()
-            });
-            if expanded {
-                for o in all {
-                    nodes.push(Node::Object(c.id.clone(), o.clone()));
-                    rows.push(TreeRow {
-                        icon: kind.word().into(),
-                        text: o.name.as_str().into(),
-                        detail: if kind.has_rows() { Default::default() } else { o.parent.as_str().into() },
-                        level: 2,
-                        ..Default::default()
-                    });
-                }
-            }
-        }
+        tree.conn(&c.id, &c.name, if c.kind.is_server() { "server" } else { "database" }, 0, false);
     }
+    let Rows { nodes, rows, .. } = tree;
     ui.global::<AppState>().set_tree_tip(Default::default());
     let index = selected.and_then(|s| nodes.iter().position(|n| *n == s));
     a.nodes = nodes;
@@ -120,8 +165,12 @@ pub fn select(a: &mut App, index: i32) {
     let state = ui.global::<TreeState>();
     let Some(node) = usize::try_from(index).ok().and_then(|i| a.nodes.get(i)) else { return };
     state.set_selected(index);
+    let info = a.connection(node.conn());
+    state.set_whole_server(info.is_whole_server());
     state.set_kind(
         match node {
+            Node::Conn(id) if id.contains('/') => "server-database",
+            Node::Conn(_) if info.kind.is_server() => "server",
             Node::Conn(_) => "database",
             Node::Group(..) | Node::Info(_) => "folder",
             Node::Object(_, o) => o.kind.word(),
@@ -153,55 +202,125 @@ pub fn toggle(a: &mut App, index: i32) {
 pub fn activate(a: &mut App, index: i32) {
     let Some(node) = usize::try_from(index).ok().and_then(|i| a.nodes.get(i)).cloned() else { return };
     match node {
-        Node::Object(c, o) if o.kind.has_rows() => table_ui::open(a, &c, &o.name),
+        Node::Object(c, o) if o.kind.has_rows() => table_ui::open(a, &c, &o.full_name()),
+        Node::Object(c, o) if matches!(o.kind, ObjectKind::Procedure | ObjectKind::Function) => {
+            open_definition(a, &c, &o);
+        }
         Node::Object(c, o) => structure_ui::open(a, &c, &o.parent),
         _ => toggle(a, index),
     }
 }
 
+/// Opens the text of a procedure or function in a query tab.
+fn open_definition(a: &mut App, conn: &str, o: &ObjectInfo) {
+    let Some(s) = a.session(conn) else { return };
+    let (conn, name) = (conn.to_string(), o.full_name());
+    let title = o.name.clone();
+    a.spawn(async move { s.definition(&name).await }, move |a, r| match r {
+        Ok(sql) => query_ui::open(a, &conn, Some(title), &sql.replace("\r\n", "\n")),
+        Err(e) => a.error(e),
+    });
+}
+
 /// Opens the database if it is not open yet.
 pub fn connect(a: &mut App, id: &str, expand: bool) {
-    let info = a.connection(id);
+    // A database is found below its server.
+    if id.contains('/') && !matches!(a.conns.get(server_of(id)).map(|c| &c.link), Some(Link::Open(_) | Link::Opening)) {
+        connect(a, server_of(id), true);
+    }
     let conn = a.conns.entry(id.to_string()).or_default();
     conn.expanded |= expand;
     if matches!(conn.link, Link::Open(_) | Link::Opening) {
         show(a);
         return;
     }
-    conn.link = Link::Opening;
+    if !server_ui::has_password(a, id) {
+        a.conns.entry(id.to_string()).or_default().link = Link::Failed("The password is missing.".into());
+        show(a);
+        return server_ui::ask(a, id, "");
+    }
+    let info = a.connection(id);
+    a.conns.entry(id.to_string()).or_default().link = Link::Opening;
     show(a);
     let id = id.to_string();
-    a.spawn(async move { load(dbm_drivers::connect(&info).await?).await }, move |a, r| connected(a, &id, r));
+    a.spawn(open(info), move |a, r| connect_with(a, &id, r));
 }
 
-type Loaded = (Arc<dyn Session>, Vec<ObjectInfo>);
-
-async fn load(s: Arc<dyn Session>) -> dbm_drivers::Result<Loaded> {
-    let objects = s.objects().await?;
-    Ok((s, objects))
+/// A session, and what is in its database or on its server.
+pub struct Loaded {
+    session: Arc<dyn Session>,
+    objects: Vec<ObjectInfo>,
+    databases: Vec<DatabaseInfo>,
 }
 
-fn connected(a: &mut App, id: &str, result: dbm_drivers::Result<Loaded>) {
+pub async fn open(info: Connection) -> dbm_drivers::Result<Loaded> {
+    let s = dbm_drivers::connect(&info).await?;
+    load(info, s).await
+}
+
+async fn load(info: Connection, session: Arc<dyn Session>) -> dbm_drivers::Result<Loaded> {
+    let (mut objects, mut databases) = (Vec::new(), Vec::new());
+    if info.is_whole_server() {
+        databases = session.databases().await?;
+    } else {
+        objects = session.objects().await?;
+    }
+    Ok(Loaded { session, objects, databases })
+}
+
+/// Goes on when a connection was opened, or was not.
+pub fn connect_with(a: &mut App, id: &str, result: dbm_drivers::Result<Loaded>) {
+    if a.connections.resolve(id).is_none() {
+        return;
+    }
     let conn = a.conns.entry(id.to_string()).or_default();
+    let mut ask = None;
     match result {
-        Ok((session, objects)) => {
-            conn.link = Link::Open(session);
-            conn.objects = objects;
+        Ok(l) => {
+            let first = !matches!(conn.link, Link::Open(_));
+            conn.link = Link::Open(l.session);
+            conn.objects = l.objects;
+            conn.databases = l.databases;
+            if first {
+                conn.expanded |= !conn.databases.is_empty();
+                server_ui::after_login(a, id, true);
+                retry_tabs(a, id);
+            }
         }
         Err(e) => {
+            if e.login && !a.connection(id).windows_login {
+                ask = Some(e.message.clone());
+            }
+            let conn = a.conns.entry(id.to_string()).or_default();
             conn.link = Link::Failed(e.message);
             conn.expanded = true;
         }
     }
     show(a);
+    if let Some(e) = ask {
+        server_ui::after_login(a, id, false);
+        server_ui::ask(a, id, &e);
+    }
+}
+
+/// Tabs that could not be read before the connection was there.
+fn retry_tabs(a: &mut App, conn: &str) {
+    let ids: Vec<i32> = a.tabs.iter().filter(|t| t.conn == conn).map(|t| t.id).collect();
+    for id in ids {
+        match a.tab(id).map(|t| &t.page) {
+            Some(Page::Table(t)) if t.started && !t.error.is_empty() && t.grid.is_none() => table_ui::load(a, id),
+            Some(Page::Structure(s)) if s.failed() => structure_ui::load(a, id),
+            _ => {}
+        }
+    }
 }
 
 /// Reads the tables again, after something may have changed them.
 pub fn reload(a: &mut App, id: &str) {
     let Some(s) = a.session(id) else { return connect(a, id, true) };
-    let id = id.to_string();
-    a.spawn(load(s), move |a, r| match r {
-        Ok(_) => connected(a, &id, r),
+    let (id, info) = (id.to_string(), a.connection(id));
+    a.spawn(load(info, s), move |a, r| match r {
+        Ok(_) => connect_with(a, &id, r),
         Err(e) => a.error(e),
     });
 }
@@ -249,13 +368,17 @@ pub fn new_database(a: &mut App) {
         a.conns.insert(c.id.clone(), Conn { link: Link::Opening, expanded: true, ..Default::default() });
         show(a);
         let id = c.id.clone();
-        a.spawn(async move { load(dbm_drivers::create(&c).await?).await }, move |a, r| connected(a, &id, r));
+        let create = async move {
+            let s = dbm_drivers::create(&c).await?;
+            load(c, s).await
+        };
+        a.spawn(create, move |a, r| connect_with(a, &id, r));
     });
 }
 
-fn has_unsaved(a: &App, conn: &str) -> bool {
+pub fn has_unsaved(a: &App, conn: &str) -> bool {
     a.tabs.iter().any(|t| {
-        t.conn == conn
+        belongs(&t.conn, conn)
             && match &t.page {
                 Page::Table(t) => t.changes() > 0,
                 Page::Query(q) => q.in_transaction,
@@ -269,7 +392,7 @@ fn disconnect(a: &mut App, conn: &str, then: impl FnOnce(&mut App) + 'static) {
     let id = conn.to_string();
     let go = move |a: &mut App| {
         tabs::close_connection(a, &id);
-        a.conns.remove(&id);
+        a.conns.retain(|c, _| !belongs(c, &id));
         then(a);
         show(a);
     };
@@ -285,24 +408,31 @@ pub fn action(a: &mut App, action: &str) {
     let Some(node) = selected(a) else { return };
     let conn = node.conn().to_string();
     match (action, node) {
-        ("open", Node::Object(_, o)) => table_ui::open(a, &conn, &o.name),
+        ("open", Node::Object(_, o)) => table_ui::open(a, &conn, &o.full_name()),
         ("structure", Node::Object(_, o)) => {
-            structure_ui::open(a, &conn, if o.kind.has_rows() { &o.name } else { &o.parent });
+            let full = o.full_name();
+            structure_ui::open(a, &conn, if o.kind.has_rows() { &full } else { &o.parent });
         }
         ("select", Node::Object(_, o)) => {
-            let sql = format!("SELECT\n\t*\nFROM\n\t{}", a.kind(&conn).quote(&o.name));
+            let sql = format!("SELECT\n\t*\nFROM\n\t{}", a.kind(&conn).quote_table(&o.full_name()));
             query_ui::open(a, &conn, None, &sql);
         }
         ("query", _) => query_ui::open(a, &conn, None, ""),
-        ("export", Node::Object(_, o)) => export_ui::table(a, &conn, &o.name),
-        ("rename", Node::Object(_, o)) => structure_ui::rename_table(a, &conn, &o.name),
+        ("export", Node::Object(_, o)) => export_ui::table(a, &conn, &o.full_name()),
+        ("rename", Node::Object(_, o)) => structure_ui::rename_table(a, &conn, &o.full_name()),
         ("drop", Node::Object(_, o)) => structure_ui::drop(a, &conn, &o),
         ("new-table", _) => structure_ui::new_table(a, &conn),
-        ("new-index", Node::Object(_, o)) => structure_ui::new_index(a, &conn, &o.name),
-        ("copy", Node::Object(_, o)) => a.copy(o.name),
+        ("new-index", Node::Object(_, o)) => structure_ui::new_index(a, &conn, &o.full_name()),
+        ("copy", Node::Object(_, o)) => a.copy(o.full_name()),
+        ("definition", Node::Object(_, o)) => open_definition(a, &conn, &o),
+        ("edit", _) => server_ui::edit(a, &conn),
         ("copy", _) => {
-            let path = a.connection(&conn).path.display().to_string();
-            a.copy(path);
+            let c = a.connection(&conn);
+            a.copy(match () {
+                () if conn.contains('/') => c.database,
+                () if c.kind.is_server() => c.server,
+                () => c.path.display().to_string(),
+            });
         }
         ("connect", _) => connect(a, &conn, true),
         ("reload", _) => reload(a, &conn),
@@ -310,8 +440,10 @@ pub fn action(a: &mut App, action: &str) {
         ("remove", _) => {
             let id = conn.clone();
             disconnect(a, &conn, move |a| {
+                let c = a.connection(&id);
                 a.connections.remove(&id);
                 a.save_connections();
+                server_ui::forget_password(a, &c);
             });
         }
         ("read-only", _) => {
@@ -368,5 +500,5 @@ pub fn after_change(a: &mut App, conn: &str) {
 
 /// `ddl::drop_object` for the dialogs.
 pub fn drop_sql(a: &App, conn: &str, o: &ObjectInfo) -> String {
-    ddl::drop_object(a.kind(conn), o.kind, &o.name)
+    ddl::drop_object(a.kind(conn), o)
 }

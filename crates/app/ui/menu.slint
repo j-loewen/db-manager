@@ -26,6 +26,7 @@ export global MenuState {
             { text: "New query", keys: "Ctrl+N", action: "new-query" },
             { text: "Open file …", keys: "Ctrl+O", action: "open-file" },
             { text: "New database …", action: "new-database" },
+            { text: "Connect to SQL Server …", action: "connect-server" },
             { text: "Close tab", keys: "Ctrl+W", action: "close-tab", line: true, disabled: AppState.tabs.length == 0 },
             { text: "Reopen closed tab", keys: "Ctrl+Shift+T", action: "reopen", disabled: !AppState.can-reopen },
             { text: "Settings", action: "settings", line: true },

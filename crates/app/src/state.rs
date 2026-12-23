@@ -12,7 +12,7 @@ use dbm_core::schema::{ObjectInfo, ObjectKind};
 use dbm_core::settings::{SavedTab, Settings};
 use dbm_core::store::Store;
 use dbm_core::{Connection, DbKind};
-use dbm_drivers::Session;
+use dbm_drivers::{DatabaseInfo, Session};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -27,13 +27,21 @@ pub enum Link {
 pub struct Conn {
     pub link: Link,
     pub objects: Vec<ObjectInfo>,
+    /// Of a server as a whole; each has a `Conn` of its own, `c1/name`.
+    pub databases: Vec<DatabaseInfo>,
     pub expanded: bool,
     pub groups: HashSet<ObjectKind>,
 }
 
 impl Default for Conn {
     fn default() -> Self {
-        Conn { link: Link::Closed, objects: Vec::new(), expanded: false, groups: HashSet::from([ObjectKind::Table]) }
+        Conn {
+            link: Link::Closed,
+            objects: Vec::new(),
+            databases: Vec::new(),
+            expanded: false,
+            groups: HashSet::from([ObjectKind::Table]),
+        }
     }
 }
 
@@ -88,6 +96,18 @@ pub struct App {
     pub filter_timer: slint::Timer,
     pub clipboard: Option<arboard::Clipboard>,
     pub queries: Vec<(i64, String)>,
+    /// Counts opened and closed dialogs, so that late results find theirs.
+    pub dialog_count: u64,
+}
+
+/// `c1` of `c1/shop`.
+pub fn server_of(id: &str) -> &str {
+    id.split('/').next().unwrap_or_default()
+}
+
+/// Whether `id` is this connection or one of its databases.
+pub fn belongs(id: &str, conn: &str) -> bool {
+    id == conn || id.strip_prefix(conn).is_some_and(|rest| rest.starts_with('/'))
 }
 
 thread_local! {
@@ -156,11 +176,11 @@ impl App {
     }
 
     pub fn connection(&self, id: &str) -> Connection {
-        self.connections.get(id).cloned().unwrap_or_default()
+        self.connections.resolve(id).unwrap_or_default()
     }
 
     pub fn kind(&self, id: &str) -> DbKind {
-        self.connections.get(id).map(|c| c.kind).unwrap_or_default()
+        self.connections.get(server_of(id)).map(|c| c.kind).unwrap_or_default()
     }
 
     /// The session the tree uses.

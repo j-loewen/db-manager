@@ -7,6 +7,8 @@ export global Icons {
     out property <image> close: @image-url("icons/close.svg");
     out property <image> copy: @image-url("icons/copy.svg");
     out property <image> database: @image-url("icons/database.svg");
+    out property <image> server: @image-url("icons/server.svg");
+    out property <image> procedure: @image-url("icons/procedure.svg");
     out property <image> download: @image-url("icons/download.svg");
     out property <image> edit: @image-url("icons/edit.svg");
     out property <image> filter: @image-url("icons/filter.svg");
@@ -45,6 +47,8 @@ export global Icons {
     /// By the name the Rust side uses.
     public pure function named(name: string) -> image {
         if (name == "database") { return database; }
+        else if (name == "server") { return server; }
+        else if (name == "procedure" || name == "function") { return procedure; }
         else if (name == "table") { return table; }
         else if (name == "view") { return view; }
         else if (name == "index") { return index; }
@@ -108,7 +112,7 @@ export global Theme {
 }
 
 export struct TreeRow {
-    /// database, folder, table, view, index, trigger, info
+    /// server, database, folder, table, view, procedure, function, index, trigger, info
     icon: string,
     text: string,
     detail: string,
@@ -128,11 +132,13 @@ export global TreeState {
     in property <string> kind;
     in property <bool> read-only;
     in property <bool> connected;
+    /// A server whose databases are listed below it.
+    in property <bool> whole-server;
     callback filter-changed();
     callback clicked(int);
     callback activated(int);
     callback toggled(int);
-    /// open, structure, query, select, export, rename, drop, copy, connect, disconnect, remove, read-only, reload, new-table, new-index
+    /// definition, edit, open, structure, query, select, export, rename, drop, copy, connect, disconnect, remove, read-only, reload, new-table, new-index
     callback action(string);
 }
 
@@ -158,6 +164,7 @@ export global AppState {
     in-out property <length> sidebar-width: 250px;
     callback open-file();
     callback new-database();
+    callback connect-server();
     callback new-query();
     callback activate-tab(int);
     callback close-tab(int);
@@ -412,7 +419,7 @@ export struct QueryItem {
 
 /// One dialog at a time.
 export global DialogState {
-    /// confirm, prompt, code, cell, table, index, queries; empty: none.
+    /// confirm, prompt, code, cell, table, index, queries, server, password, keys, about; empty: none.
     in-out property <string> open;
     in-out property <string> title;
     in-out property <string> text;
@@ -442,6 +449,16 @@ export global DialogState {
     in-out property <int> query-tab;
     in-out property <int> query-selected: -1;
     in-out property <string> search;
+    // server, password
+    in-out property <string> server;
+    /// 0 SQL Server login, 1 Windows user
+    in-out property <int> login;
+    in-out property <string> user;
+    in-out property <string> password;
+    in-out property <bool> save-password;
+    in property <bool> can-save-password;
+    in-out property <string> database;
+    in-out property <bool> trust;
     callback accept();
     callback other();
     callback cancel();

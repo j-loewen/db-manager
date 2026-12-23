@@ -156,7 +156,7 @@ component QueryPage inherits Rectangle {
                     Chip { text: "Open transaction: COMMIT or ROLLBACK"; fg: Theme.warning; icon: Icons.warning; show-icon: true; }
                 }
                 ComboBox {
-                    width: 190px;
+                    width: 290px;
                     height: 28px;
                     model: QueryState.connections;
                     current-index: QueryState.connection;
@@ -244,6 +244,7 @@ component StartPage inherits Rectangle {
             spacing: 8px;
             ToolButton { text: "Open file …"; icon: Icons.folder; framed: true; clicked => { AppState.open-file(); } }
             ToolButton { text: "New database …"; icon: Icons.plus; framed: true; clicked => { AppState.new-database(); } }
+            ToolButton { text: "Connect to server …"; icon: Icons.server; framed: true; clicked => { AppState.connect-server(); } }
             ToolButton { text: "New query"; icon: Icons.query; framed: true; clicked => { AppState.new-query(); } }
         }
     }

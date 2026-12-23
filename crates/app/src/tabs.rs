@@ -89,7 +89,7 @@ pub fn bar(a: &App) {
                 Page::Structure(_) => "structure",
             }
             .into(),
-            detail: a.connection(&t.conn).name.into(),
+            detail: tree_ui::label(a, &t.conn).into(),
             dirty: matches!(&t.page, Page::Table(t) if t.changes() > 0),
         })
         .collect();
@@ -111,7 +111,7 @@ pub fn status(a: &mut App, right: String) {
         Some(id) => {
             let c = a.connection(&id);
             let lock = if a.read_only(&id) { " · read-only" } else { "" };
-            format!("{} · {}{lock}", c.kind.label(), c.path.display())
+            format!("{} · {}{lock}", c.kind.label(), c.place())
         }
         None => String::new(),
     };
@@ -139,7 +139,7 @@ pub fn close(a: &mut App, index: usize) {
 }
 
 fn saved(a: &App, tab: &Tab) -> Option<SavedTab> {
-    let connection = a.connection(&tab.conn).path.display().to_string();
+    let connection = a.connection(&tab.conn).key();
     Some(match &tab.page {
         Page::Table(t) => SavedTab::Rows { connection, table: t.name.clone() },
         Page::Structure(s) => SavedTab::Structure { connection, table: s.name.clone() },
@@ -188,7 +188,7 @@ pub fn close_others(a: &mut App, index: usize) {
 
 /// Closes the tabs of a connection without asking.
 pub fn close_connection(a: &mut App, conn: &str) {
-    let ids: Vec<i32> = a.tabs.iter().filter(|t| t.conn == conn).map(|t| t.id).collect();
+    let ids: Vec<i32> = a.tabs.iter().filter(|t| belongs(&t.conn, conn)).map(|t| t.id).collect();
     for id in ids {
         close_now(a, id);
     }
@@ -201,9 +201,8 @@ pub fn reopen(a: &mut App) {
 }
 
 fn restore_tab(a: &mut App, tab: SavedTab) {
-    let mut conn = |path: &str| {
-        let known = a.connections.connections.iter().find(|c| c.path.display().to_string() == path)?;
-        let id = known.id.clone();
+    let mut conn = |key: &str| {
+        let id = a.connections.find(key)?;
         tree_ui::connect(a, &id, false);
         Some(id)
     };
@@ -226,9 +225,8 @@ fn restore_tab(a: &mut App, tab: SavedTab) {
 }
 
 pub fn restore(a: &mut App, w: SavedWindow) {
-    for path in &w.open_connections {
-        if let Some(c) = a.connections.connections.iter().find(|c| c.path.display().to_string() == *path) {
-            let id = c.id.clone();
+    for key in &w.open_connections {
+        if let Some(id) = a.connections.find(key) {
             tree_ui::connect(a, &id, true);
         }
     }
@@ -255,11 +253,10 @@ pub fn save_window(a: &mut App) {
         sidebar: ui.global::<AppState>().get_sidebar_width(),
         active: a.active.unwrap_or(0),
         open_connections: a
-            .connections
-            .connections
+            .conns
             .iter()
-            .filter(|c| a.conns.get(&c.id).is_some_and(|s| s.expanded && matches!(s.link, Link::Open(_))))
-            .map(|c| c.path.display().to_string())
+            .filter(|(_, s)| s.expanded && matches!(s.link, Link::Open(_)))
+            .filter_map(|(id, _)| Some(a.connections.resolve(id)?.key()))
             .collect(),
         tabs: a.tabs.iter().filter_map(|t| saved(a, t)).collect(),
     };

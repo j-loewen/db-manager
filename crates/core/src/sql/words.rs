@@ -2,6 +2,7 @@
 
 use super::split::{Verb, statements};
 use super::token::{Token, TokenKind};
+use crate::dialect::DbKind;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Role {
@@ -99,6 +100,36 @@ const RESERVED: &[&str] = &[
     "WHEN",
     "WHERE",
     "WITH",
+];
+
+/// Reserved only in SQL Server.
+const TSQL_RESERVED: &[&str] = &[
+    "BEGIN",
+    "CLUSTERED",
+    "DECLARE",
+    "EXEC",
+    "EXECUTE",
+    "FOR",
+    "FUNCTION",
+    "HOLDLOCK",
+    "IDENTITY",
+    "IF",
+    "NONCLUSTERED",
+    "OPTION",
+    "PERCENT",
+    "PIVOT",
+    "PRINT",
+    "PROC",
+    "PROCEDURE",
+    "RETURN",
+    "TABLESAMPLE",
+    "TOP",
+    "TRAN",
+    "TRANSACTION",
+    "TRUNCATE",
+    "UNPIVOT",
+    "USE",
+    "WHILE",
 ];
 
 /// Keywords that are also used as names: (word, words before, words after).
@@ -226,6 +257,10 @@ const TYPES: &[&str] = &[
     "XML",
 ];
 
+pub fn is_reserved_in(word: &str, kind: DbKind) -> bool {
+    is_reserved(word) || (kind == DbKind::SqlServer && TSQL_RESERVED.iter().any(|r| r.eq_ignore_ascii_case(word)))
+}
+
 pub fn is_reserved(word: &str) -> bool {
     RESERVED.iter().any(|r| r.eq_ignore_ascii_case(word))
 }
@@ -240,16 +275,16 @@ pub fn is_plain_name(name: &str) -> bool {
 }
 
 /// The roles of code tokens (no spaces, no comments).
-pub fn roles(sql: &str, code: &[Token]) -> Vec<Role> {
+pub fn roles(sql: &str, code: &[Token], kind: DbKind) -> Vec<Role> {
     let mut out = vec![Role::Other; code.len()];
-    for s in statements(sql, code, true) {
+    for s in statements(sql, code, true, kind) {
         let r = s.range.clone();
-        statement_roles(sql, &code[r.clone()], s.verb, &mut out[r]);
+        statement_roles(sql, &code[r.clone()], s.verb, &mut out[r], kind == DbKind::SqlServer);
     }
     out
 }
 
-fn statement_roles(sql: &str, code: &[Token], verb: Verb, out: &mut [Role]) {
+fn statement_roles(sql: &str, code: &[Token], verb: Verb, out: &mut [Role], tsql: bool) {
     let upper: Vec<String> = code
         .iter()
         .map(|t| match t.kind {
@@ -266,12 +301,23 @@ fn statement_roles(sql: &str, code: &[Token], verb: Verb, out: &mut [Role]) {
     // The part of a trigger before BEGIN.
     let mut header = verb == Verb::CreateTrigger;
     let mut list_item = false;
+    // SQL Server: the bracket depth of WITH (…) or OPTION (…), and FOR XML.
+    let mut hints: Option<usize> = None;
+    let mut for_xml = false;
     for i in 0..code.len() {
         let prev = if i == 0 { ";" } else { at(i - 1) };
         let next = at(i + 1);
         match code[i].kind {
-            TokenKind::Open => casts.push(prev == "CAST" || prev == "TRY_CAST"),
+            TokenKind::Open => {
+                casts.push(prev == "CAST" || prev == "TRY_CAST");
+                if tsql && hints.is_none() && matches!(prev, "WITH" | "OPTION") {
+                    hints = Some(casts.len());
+                }
+            }
             TokenKind::Close => {
+                if hints == Some(casts.len()) {
+                    hints = None;
+                }
                 casts.pop();
             }
             TokenKind::Quoted => out[i] = Role::Name,
@@ -300,6 +346,28 @@ fn statement_roles(sql: &str, code: &[Token], verb: Verb, out: &mut [Role]) {
         if prev == "." || next == "." {
             out[i] = if next == "(" { Role::Function } else { Role::Name };
             continue;
+        }
+        if tsql {
+            for_xml |= prev == "FOR" && matches!(w, "XML" | "JSON");
+            let word = TSQL_RESERVED.contains(&w)
+                || match (prev, w, next) {
+                    ("WHEN" | "NOT", "MATCHED", _) | ("MATCHED", "BY", _) => true,
+                    ("BY", "TARGET" | "SOURCE", "THEN" | "AND") => true,
+                    ("WITH", "SCHEMABINDING" | "TIES", _) | ("FOR", "SYSTEM_TIME", _) => true,
+                    ("AS", "OF", _) => i > 1 && at(i - 2) == "SYSTEM_TIME",
+                    (_, "OUTPUT", "INSERTED" | "DELETED" | "?") => true,
+                    (_, "OFFSET", "#" | "?" | "(") | (_, "GROUPING", "SETS") | ("GROUPING", "SETS", _) => true,
+                    (")", "INCLUDE", "(") => true,
+                    _ => false,
+                };
+            if word || for_xml || hints.is_some() {
+                out[i] = match () {
+                    () if word || is_reserved(w) => Role::Keyword,
+                    () if TYPES.contains(&w) => Role::Type,
+                    () => Role::Plain,
+                };
+                continue;
+            }
         }
         if is_reserved(w) {
             let function = next == "(" && matches!(w, "LEFT" | "RIGHT");
@@ -382,12 +450,11 @@ fn cte_columns(upper: &[String], open: usize) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::dialect::DbKind;
     use crate::sql::token::tokenize;
 
     fn names(sql: &str) -> Vec<&str> {
         let code: Vec<Token> = tokenize(sql, DbKind::Sqlite).into_iter().filter(Token::is_code).collect();
-        let roles = roles(sql, &code);
+        let roles = roles(sql, &code, DbKind::Sqlite);
         code.iter().zip(roles).filter(|(_, r)| *r == Role::Name).map(|(t, _)| t.text(sql)).collect()
     }
 

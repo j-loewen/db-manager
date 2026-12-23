@@ -1,5 +1,6 @@
 //! Reading and rewriting SQL text without a database.
 
+pub mod batch;
 pub mod format;
 pub mod minimize;
 pub mod split;

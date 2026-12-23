@@ -47,7 +47,7 @@ export component Sidebar inherits Rectangle {
                 width: parent.width - 24px;
                 wrap: word-wrap;
                 color: Theme.text-secondary;
-                text: TreeState.filter == "" ? "No databases yet. Open a file, or drop one here." : "Nothing found.";
+                text: TreeState.filter == "" ? "No databases yet. Open a file or connect to a server in the File menu, or drop a file here." : "Nothing found.";
             }
             list := ListView {
                 for row[i] in TreeState.rows: Rectangle {
@@ -90,7 +90,7 @@ export component Sidebar inherits Rectangle {
                         if !row.busy && row.icon != "": Image {
                             source: Icons.named(row.icon);
                             width: 15px;
-                            colorize: row.error ? Theme.danger : row.icon == "database" && !row.dimmed ? Theme.accent-fg : Theme.text-secondary;
+                            colorize: row.error ? Theme.danger : (row.icon == "database" || row.icon == "server") && !row.dimmed ? Theme.accent-fg : Theme.text-secondary;
                         }
                         if row.busy: VerticalLayout {
                             alignment: center;
@@ -127,25 +127,30 @@ export component Sidebar inherits Rectangle {
         property <string> kind: TreeState.kind;
         property <bool> rows: kind == "table" || kind == "view";
         property <bool> can-write: !TreeState.read-only;
+        property <bool> routine: kind == "procedure" || kind == "function";
+        property <bool> base: kind == "database" || kind == "server";
+        property <bool> conn: base || kind == "server-database";
         Menu {
             if menu.rows: MenuItem { title: "Open data"; activated => { TreeState.action("open"); } }
             if menu.rows: MenuItem { title: "Structure"; activated => { TreeState.action("structure"); } }
             if menu.rows: MenuItem { title: "New query with this " + menu.kind; activated => { TreeState.action("select"); } }
             if menu.rows: MenuItem { title: "Export …"; activated => { TreeState.action("export"); } }
+            if menu.routine: MenuItem { title: "Open its SQL"; activated => { TreeState.action("definition"); } }
             if menu.kind == "index" || menu.kind == "trigger": MenuItem { title: "Show structure of its table"; activated => { TreeState.action("structure"); } }
-            if menu.kind == "database" && !TreeState.connected: MenuItem { title: "Connect"; activated => { TreeState.action("connect"); } }
-            if menu.kind == "database" || menu.kind == "folder": MenuItem { title: "New query"; activated => { TreeState.action("query"); } }
-            if (menu.kind == "database" || menu.kind == "folder") && menu.can-write: MenuItem { title: "New table …"; activated => { TreeState.action("new-table"); } }
-            if menu.kind == "database" || menu.kind == "folder": MenuItem { title: "Reload"; activated => { TreeState.action("reload"); } }
+            if menu.conn && !TreeState.connected: MenuItem { title: "Connect"; activated => { TreeState.action("connect"); } }
+            if menu.conn || menu.kind == "folder": MenuItem { title: "New query"; activated => { TreeState.action("query"); } }
+            if (menu.conn || menu.kind == "folder") && menu.can-write && !TreeState.whole-server: MenuItem { title: "New table …"; activated => { TreeState.action("new-table"); } }
+            if menu.conn || menu.kind == "folder": MenuItem { title: "Reload"; activated => { TreeState.action("reload"); } }
             if menu.kind == "table" && menu.can-write: MenuSeparator { }
             if menu.kind == "table" && menu.can-write: MenuItem { title: "New index …"; activated => { TreeState.action("new-index"); } }
             if menu.kind == "table" && menu.can-write: MenuItem { title: "Rename …"; activated => { TreeState.action("rename"); } }
-            if menu.kind != "database" && menu.kind != "folder" && menu.can-write: MenuItem { title: "Drop …"; activated => { TreeState.action("drop"); } }
+            if !menu.conn && menu.kind != "folder" && menu.can-write: MenuItem { title: "Drop …"; activated => { TreeState.action("drop"); } }
             MenuSeparator { }
-            if menu.kind == "database": MenuItem { title: "Open read-only"; checkable: true; checked: TreeState.read-only; activated => { TreeState.action("read-only"); } }
-            if menu.kind == "database" && TreeState.connected: MenuItem { title: "Disconnect"; activated => { TreeState.action("disconnect"); } }
-            MenuItem { title: menu.kind == "database" ? "Copy path" : "Copy name"; activated => { TreeState.action("copy"); } }
-            if menu.kind == "database": MenuItem { title: "Remove from list"; activated => { TreeState.action("remove"); } }
+            if menu.kind == "server": MenuItem { title: "Edit connection …"; activated => { TreeState.action("edit"); } }
+            if menu.base: MenuItem { title: "Open read-only"; checkable: true; checked: TreeState.read-only; activated => { TreeState.action("read-only"); } }
+            if menu.conn && TreeState.connected: MenuItem { title: "Disconnect"; activated => { TreeState.action("disconnect"); } }
+            MenuItem { title: menu.kind == "database" ? "Copy path" : menu.kind == "server" ? "Copy address" : "Copy name"; activated => { TreeState.action("copy"); } }
+            if menu.base: MenuItem { title: "Remove from list"; activated => { TreeState.action("remove"); } }
         }
     }
 }

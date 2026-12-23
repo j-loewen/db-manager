@@ -129,12 +129,36 @@ pub fn new(a: &mut App) {
 
 // --- Showing ---------------------------------------------------------------------
 
+/// The databases a query can use: id and name.
+fn choices(a: &App) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for c in &a.connections.connections {
+        let databases = a.conns.get(&c.id).map(|s| s.databases.as_slice()).unwrap_or_default();
+        if !c.is_whole_server() || databases.is_empty() {
+            out.push((c.id.clone(), tree_ui::label(a, &c.id)));
+        }
+        if c.is_whole_server() {
+            out.extend(databases.iter().map(|d| (format!("{}/{}", c.id, d.name), format!("{} · {}", d.name, c.name))));
+        }
+    }
+    // The tab's own one, while its server is not open.
+    if let Some(id) = a.active.and_then(|i| a.tabs.get(i)).map(|t| t.conn.clone())
+        && !out.iter().any(|c| c.0 == id)
+        && a.connections.resolve(&id).is_some()
+    {
+        let name = tree_ui::label(a, &id);
+        out.push((id, name));
+    }
+    out
+}
+
 pub fn show_connections(a: &mut App) {
     let ui = a.ui();
     let state = ui.global::<QueryState>();
-    let names: Vec<slint::SharedString> = a.connections.connections.iter().map(|c| c.name.as_str().into()).collect();
+    let choices = choices(a);
+    let names: Vec<slint::SharedString> = choices.iter().map(|c| c.1.as_str().into()).collect();
     let conn = a.current().map(|t| t.conn.clone());
-    let index = a.connections.connections.iter().position(|c| Some(&c.id) == conn.as_ref());
+    let index = choices.iter().position(|c| Some(&c.0) == conn.as_ref());
     if !slint::Model::iter(&state.get_connections()).eq(names.iter().cloned()) {
         state.set_connections(ModelRc::new(VecModel::from(names)));
     }
@@ -445,20 +469,20 @@ pub fn insert(a: &mut App, sql: &str) {
 // --- Running -------------------------------------------------------------------------
 
 pub fn history_key(a: &App, conn: &str) -> String {
-    a.connection(conn).path.display().to_string()
+    a.connection(conn).key()
 }
 
 pub fn pick_connection(a: &mut App, index: i32) {
-    let Some(c) = usize::try_from(index).ok().and_then(|i| a.connections.connections.get(i)).cloned() else { return };
+    let Some((conn, _)) = usize::try_from(index).ok().and_then(|i| choices(a).into_iter().nth(i)) else { return };
     let Some(tab) = a.current() else { return };
-    if tab.conn == c.id {
+    if tab.conn == conn {
         return;
     }
     let id = tab.id;
     let Page::Query(q) = &mut tab.page else { return };
     let go = move |a: &mut App| {
         if let Some(t) = a.tab(id) {
-            t.conn = c.id.clone();
+            t.conn = conn.clone();
             if let Page::Query(q) = &mut t.page {
                 q.session = None;
                 q.in_transaction = false;
@@ -466,7 +490,7 @@ pub fn pick_connection(a: &mut App, index: i32) {
                 q.colours.version = None;
             }
         }
-        tree_ui::connect(a, &c.id, false);
+        tree_ui::connect(a, &conn, false);
         tabs::show(a);
     };
     if q.in_transaction {
@@ -489,7 +513,7 @@ pub fn run(a: &mut App) {
     if statements.is_empty() {
         return a.notice("There is nothing to run.", false);
     }
-    if a.connections.get(&conn).is_none() {
+    if a.connections.resolve(&conn).is_none() {
         return a.notice("Choose a database for this query first.", true);
     }
     let risky: Vec<(String, String)> = statements
@@ -507,7 +531,8 @@ pub fn run(a: &mut App) {
         why.dedup();
         let list = risky.into_iter().map(|r| r.1).collect::<Vec<_>>().join(";\n");
         let go = move |a: &mut App| start(a, id, part, sql);
-        dialogs::confirm(a, "Run this?", &why.join(" "), &list, "Run", true, go);
+        let title = format!("Run this in {}?", tree_ui::label(a, &conn));
+        dialogs::confirm(a, &title, &why.join(" "), &list, "Run", true, go);
     } else {
         start(a, id, part, sql);
     }
@@ -553,9 +578,19 @@ fn finished(a: &mut App, id: i32, conn: &str, sql: &str, start: Instant, r: dbm_
     let kind = a.kind(conn);
     let r = r.unwrap_or_else(|e| ScriptOutcome {
         outcomes: vec![dbm_drivers::Outcome { error: Some(e), ..Default::default() }],
-        in_transaction: false,
+        ..Default::default()
     });
-    let error = r.outcomes.last().and_then(|o| o.error.clone());
+    let error = r.outcomes.iter().find_map(|o| o.error.clone());
+    // USE went to another database; the tab goes along.
+    let info = a.connection(conn);
+    if let Some(database) = r.database.filter(|d| info.kind.is_server() && *d != info.database) {
+        let server = server_of(conn);
+        let whole = a.connections.get(server).is_some_and(|c| c.is_whole_server());
+        if let Some(t) = a.tab(id).filter(|_| whole) {
+            t.conn = format!("{server}/{database}");
+            tabs::bar(a);
+        }
+    }
     let stopped = error.as_ref().is_some_and(|e| e.cancelled);
     let failed = error.is_some() && !stopped;
     let count: u64 = r.outcomes.iter().map(|o| o.affected.unwrap_or(o.rows.len() as u64)).sum();
@@ -578,7 +613,10 @@ fn finished(a: &mut App, id: i32, conn: &str, sql: &str, start: Instant, r: dbm_
         if let Some(e) = &o.error {
             messages.push(e.message.clone());
             q.joined = joined && !e.cancelled;
-            q.error_at = failed.then(|| (q.ran.start + e.offset.unwrap_or(o.range.start), q.editor.version));
+            q.error_at =
+                q.error_at.or(failed.then(|| (q.ran.start + e.offset.unwrap_or(o.range.start), q.editor.version)));
+        } else if let Some(note) = &o.note {
+            messages.push(format!("{note} · {time}"));
         } else if o.columns.is_empty() {
             let what: String = text.split_whitespace().take(3).collect::<Vec<_>>().join(" ");
             let effect = o.affected.map_or("done".to_string(), |n| format!("{} changed", rows(n)));

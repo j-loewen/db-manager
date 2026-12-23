@@ -36,7 +36,7 @@ impl ToSql for Param<'_> {
             Value::Null => a.assign_null(),
             Value::Int(i) => a.assign_int(*i),
             Value::Real(r) => a.assign_real(*r),
-            Value::Text(s) => a.assign_transient_text(s),
+            Value::Decimal(s) | Value::Text(s) => a.assign_transient_text(s),
             Value::Blob(b) => a.assign_transient_blob(b),
             Value::Big { .. } => Err(rusqlite::Error::InvalidQuery),
         }
@@ -80,7 +80,7 @@ fn error(e: rusqlite::Error) -> DbError {
         Some(ErrorCode::OperationInterrupted) => "Cancelled.".into(),
         _ => text,
     };
-    DbError { message, offset, cancelled: code == Some(ErrorCode::OperationInterrupted) }
+    DbError { message, offset, cancelled: code == Some(ErrorCode::OperationInterrupted), login: false }
 }
 
 impl SqliteSession {
@@ -154,7 +154,7 @@ fn closed() -> DbError {
 }
 
 fn cancelled() -> DbError {
-    DbError { message: "Cancelled.".into(), offset: None, cancelled: true }
+    DbError { message: "Cancelled.".into(), cancelled: true, ..Default::default() }
 }
 
 impl Drop for SqliteSession {
@@ -428,6 +428,8 @@ fn describe(db: &Connection, name: &str) -> Result<TableInfo> {
                     default: r.get(3)?,
                     key: r.get(4)?,
                     generated: r.get::<_, i64>(5)? > 1,
+                    auto: false,
+                    default_name: None,
                 })
             })?
             .collect()

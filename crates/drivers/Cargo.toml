@@ -12,3 +12,4 @@ async-trait.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 rusqlite.workspace = true
+mssql-tds = "0.5.0"

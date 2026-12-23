@@ -60,10 +60,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - name: System libraries for Slint
+      - name: System libraries for Slint and TLS
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libfontconfig1-dev libxkbcommon-dev
+          sudo apt-get install -y --no-install-recommends libfontconfig1-dev libxkbcommon-dev libssl-dev
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy

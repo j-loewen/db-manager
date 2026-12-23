@@ -132,6 +132,7 @@ export component Field inherits Rectangle {
     in property <bool> show-icon;
     in property <bool> clearable;
     in property <bool> enabled: true;
+    in property <bool> password;
     callback edited(string);
     callback accepted();
     callback escaped();
@@ -167,6 +168,7 @@ export component Field inherits Rectangle {
                 height: 100%;
                 vertical-alignment: center;
                 single-line: true;
+                input-type: root.password ? InputType.password : InputType.text;
                 enabled: root.enabled;
                 color: Theme.text;
                 selection-background-color: Theme.selection;

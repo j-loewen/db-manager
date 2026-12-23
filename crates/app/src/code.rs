@@ -12,7 +12,7 @@ use std::ops::Range;
 pub fn colours(sql: &str, kind: DbKind) -> Vec<(Range<usize>, i32)> {
     let all = tokenize(sql, kind);
     let code: Vec<Token> = all.iter().copied().filter(Token::is_code).collect();
-    let mut roles = roles(sql, &code).into_iter();
+    let mut roles = roles(sql, &code, kind).into_iter();
     all.iter()
         .filter(|t| t.kind != TokenKind::Space)
         .map(|t| {

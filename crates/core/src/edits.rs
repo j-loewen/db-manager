@@ -2,7 +2,7 @@
 
 use crate::dialect::DbKind;
 use crate::query::{Statement, table_name};
-use crate::schema::{Identity, TableInfo};
+use crate::schema::{ColumnInfo, Identity, TableInfo};
 use crate::value::Value;
 use std::collections::{BTreeMap, HashMap};
 
@@ -30,6 +30,7 @@ impl RowKey {
                         Value::Int(i) => (1, i.to_le_bytes().to_vec()),
                         Value::Real(r) => (2, r.to_le_bytes().to_vec()),
                         Value::Text(s) => (3, s.as_bytes().to_vec()),
+                        Value::Decimal(s) => (5, s.as_bytes().to_vec()),
                         Value::Blob(b) => (4, b.clone()),
                         // A key too long to hold cannot identify the row.
                         Value::Big { .. } => return None,
@@ -127,13 +128,18 @@ impl Edits {
     /// The statements that write everything: deletes first, so that a new
     /// row can take over a deleted one's key.
     pub fn statements(&self, kind: DbKind, table: &TableInfo) -> Vec<(Origin, Statement)> {
+        self.build(kind, table, false)
+    }
+
+    /// `preview`: with less detail, for reading.
+    fn build(&self, kind: DbKind, table: &TableInfo, preview: bool) -> Vec<(Origin, Statement)> {
         let name = table_name(kind, table);
         let mut out = Vec::new();
         let edits = || self.order.iter().filter_map(|k| Some((k, self.rows.get(k)?)));
         for (key, edit) in edits().filter(|(_, e)| e.deleted) {
             let mut params = Vec::new();
             let all: Vec<usize> = (0..table.columns.len()).collect();
-            let cond = condition(kind, table, &edit.original, &all, &mut params);
+            let cond = condition(kind, table, &edit.original, &all, &mut params, preview);
             out.push((Origin::Row(key.clone()), Statement { sql: format!("DELETE FROM {name} WHERE {cond}"), params }));
         }
         for (key, edit) in edits().filter(|(_, e)| !e.deleted) {
@@ -141,25 +147,23 @@ impl Edits {
             let set: Vec<String> = edit
                 .set
                 .iter()
-                .map(|(&c, v)| {
-                    params.push(v.clone());
-                    format!("{} = {}", kind.quote(&table.columns[c].name), kind.param(params.len()))
-                })
+                .map(|(&c, v)| format!("{} = {}", kind.quote(&table.columns[c].name), new_value(kind, v, &mut params)))
                 .collect();
             let changed: Vec<usize> = edit.set.keys().copied().collect();
-            let cond = condition(kind, table, &edit.original, &changed, &mut params);
+            let cond = condition(kind, table, &edit.original, &changed, &mut params, preview);
             let sql = format!("UPDATE {name} SET {} WHERE {cond}", set.join(", "));
             out.push((Origin::Row(key.clone()), Statement { sql, params }));
         }
         for (i, row) in self.new_rows.iter().enumerate() {
+            let mut params = Vec::new();
             let sql = if row.is_empty() {
                 format!("INSERT INTO {name} DEFAULT VALUES")
             } else {
                 let cols: Vec<String> = row.keys().map(|&c| kind.quote(&table.columns[c].name)).collect();
-                let marks: Vec<String> = (1..=row.len()).map(|n| kind.param(n)).collect();
+                let marks: Vec<String> = row.values().map(|v| new_value(kind, v, &mut params)).collect();
                 format!("INSERT INTO {name} ({}) VALUES ({})", cols.join(", "), marks.join(", "))
             };
-            out.push((Origin::New(i), Statement { sql, params: row.values().cloned().collect() }));
+            out.push((Origin::New(i), Statement { sql, params }));
         }
         out
     }
@@ -167,7 +171,7 @@ impl Edits {
     /// The same statements with their values written out, for reading.
     pub fn preview(&self, kind: DbKind, table: &TableInfo) -> String {
         let mut out = String::new();
-        for (_, s) in self.statements(kind, table) {
+        for (_, s) in self.build(kind, table, true) {
             out.push_str(&with_values(kind, &s));
             out.push_str(";\n");
         }
@@ -178,13 +182,54 @@ impl Edits {
 /// Reads one value of a row as a whole.
 pub fn cell(kind: DbKind, table: &TableInfo, row: &Row, col: usize) -> Statement {
     let mut params = Vec::new();
-    let cond = condition(kind, table, row, &[], &mut params);
-    let name = kind.quote(&table.columns[col].name);
+    let cond = condition(kind, table, row, &[], &mut params, false);
+    let name = crate::query::whole_value(kind, &table.columns[col]);
     Statement { sql: format!("SELECT {name} FROM {} WHERE {cond}", table_name(kind, table)), params }
 }
 
+/// A value to write. Typed databases reject a NULL of another type, so it
+/// stands in the text.
+fn new_value(kind: DbKind, v: &Value, params: &mut Vec<Value>) -> String {
+    if v.is_null() && kind.is_server() {
+        return "NULL".into();
+    }
+    params.push(v.clone());
+    kind.param(params.len())
+}
+
+/// `column = value` for SQL Server, by the column's type; None for types that
+/// cannot be compared.
+fn same_sqlserver(name: &str, column: &ColumnInfo, value: &Value, p: &str, key: bool, preview: bool) -> Option<String> {
+    let base = column.base_type();
+    let text = matches!(value, Value::Text(_));
+    Some(match base.as_str() {
+        "sql_variant" | "geometry" | "geography" => return None,
+        _ if preview => format!("{name} = {p}"),
+        "text" | "ntext" | "xml" | "json" => format!("CAST({name} AS nvarchar(max)) = {p} COLLATE Latin1_General_BIN2"),
+        "image" => format!("CAST({name} AS varbinary(max)) = {p}"),
+        "real" | "hierarchyid" => format!("{name} = CAST({p} AS {base})"),
+        // Compared as nvarchar, the key's index would not be used.
+        "char" | "varchar" if key && text => format!("{name} = CAST({p} AS varchar(8000))"),
+        "char" | "varchar" | "nchar" | "nvarchar" if !key && text => {
+            format!("{name} = {p} COLLATE Latin1_General_BIN2")
+        }
+        _ => format!("{name} = {p}"),
+    })
+}
+
 /// The row's identity, and that `check` still has the values that were read.
-fn condition(kind: DbKind, table: &TableInfo, row: &Row, check: &[usize], params: &mut Vec<Value>) -> String {
+fn condition(
+    kind: DbKind,
+    table: &TableInfo,
+    row: &Row,
+    check: &[usize],
+    params: &mut Vec<Value>,
+    preview: bool,
+) -> String {
+    let key: &[usize] = match &table.identity {
+        Identity::Key(cols) => cols,
+        _ => &[],
+    };
     let mut parts = Vec::new();
     let mut same = |col: usize, params: &mut Vec<Value>| {
         let value = &row.values[col];
@@ -198,7 +243,19 @@ fn condition(kind: DbKind, table: &TableInfo, row: &Row, check: &[usize], params
                 let expr = if *text { format!("CAST({name} AS BLOB)") } else { name };
                 parts.push(format!("length({expr}) = {p}"));
             }
+            Value::Big { len, .. } if kind == DbKind::SqlServer => {
+                params.push(Value::Int(*len as i64));
+                parts.push(format!("DATALENGTH({name}) = {}", kind.param(params.len())));
+            }
             Value::Big { .. } => {}
+            _ if kind == DbKind::SqlServer => {
+                let p = kind.param(params.len() + 1);
+                let column = &table.columns[col];
+                if let Some(same) = same_sqlserver(&name, column, value, &p, key.contains(&col), preview) {
+                    params.push(value.clone());
+                    parts.push(same);
+                }
+            }
             _ => {
                 params.push(value.clone());
                 let p = kind.param(params.len());
@@ -207,10 +264,6 @@ fn condition(kind: DbKind, table: &TableInfo, row: &Row, check: &[usize], params
                 parts.push(format!("{name} = {p}{}", if binary { " COLLATE BINARY" } else { "" }));
             }
         }
-    };
-    let key: &[usize] = match &table.identity {
-        Identity::Key(cols) => cols,
-        _ => &[],
     };
     for &c in key {
         same(c, params);
@@ -245,7 +298,7 @@ pub fn with_values(kind: DbKind, s: &Statement) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::schema::{ColumnInfo, ObjectKind};
+    use crate::schema::ObjectKind;
 
     fn table(identity: Identity) -> TableInfo {
         let col = |n: &str| ColumnInfo { name: n.into(), ..Default::default() };
@@ -289,6 +342,31 @@ mod tests {
         e.set(k1.clone(), &r1, 1, Value::text("it's"));
         e.set(k1.clone(), &r1, 2, Value::Null);
         assert!(!e.rows.contains_key(&k1));
+    }
+
+    #[test]
+    fn typed_comparisons() {
+        let mut t = table(Identity::Key(vec![0]));
+        t.schema = Some("dbo".into());
+        for (c, ty) in t.columns.iter_mut().zip(["varchar(20)", "nvarchar(50)", "real"]) {
+            c.type_name = ty.into();
+        }
+        let r = Row { row_id: None, values: vec![Value::text("k"), Value::text("a"), Value::Real(0.1)] };
+        let mut e = Edits::default();
+        let k = RowKey::of(&t, &r).unwrap();
+        e.set(k.clone(), &r, 1, Value::Null);
+        e.set(k, &r, 2, Value::Real(0.5));
+        let s = &e.statements(DbKind::SqlServer, &t)[0].1;
+        assert_eq!(
+            s.sql,
+            "UPDATE [dbo].[t] SET [name] = NULL, [city] = @P1 WHERE [id] = CAST(@P2 AS varchar(8000)) \
+             AND [name] = @P3 COLLATE Latin1_General_BIN2 AND [city] = CAST(@P4 AS real)"
+        );
+        assert_eq!(s.params.len(), 4);
+        assert_eq!(
+            e.preview(DbKind::SqlServer, &t),
+            "UPDATE [dbo].[t] SET [name] = NULL, [city] = 0.5 WHERE [id] = 'k' AND [name] = 'a' AND [city] = 0.1;\n"
+        );
     }
 
     #[test]

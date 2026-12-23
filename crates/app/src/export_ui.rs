@@ -44,7 +44,7 @@ pub fn table(a: &mut App, conn: &str, name: &str) {
 }
 
 fn ask(a: &mut App, kind: DbKind, name: String, what: What) {
-    let safe: String = name.chars().map(|c| if "<>:\"/\\|?*".contains(c) { '_' } else { c }).collect();
+    let safe: String = name.chars().map(|c| if "<>:\"/\\|?*[].".contains(c) { '_' } else { c }).collect();
     let dialog = rfd::AsyncFileDialog::new()
         .set_parent(&a.ui().window().window_handle())
         .set_title("Export: choose the format below the file name")

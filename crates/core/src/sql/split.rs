@@ -1,5 +1,6 @@
 //! Finding the statements in SQL text.
 
+use super::batch::batches;
 use super::token::{Token, TokenKind, tokenize};
 use crate::dialect::DbKind;
 use std::ops::Range;
@@ -14,6 +15,8 @@ pub enum Verb {
     CreateTrigger,
     Alter,
     Drop,
+    /// A procedure or function: everything after it belongs to it.
+    Routine,
     /// Anything else.
     Other,
 }
@@ -27,7 +30,8 @@ pub struct Piece {
 
 /// Splits code tokens at semicolons; `loose` also where a new statement
 /// clearly begins without one.
-pub fn statements(sql: &str, code: &[Token], loose: bool) -> Vec<Piece> {
+pub fn statements(sql: &str, code: &[Token], loose: bool, db: DbKind) -> Vec<Piece> {
+    let tsql = db == DbKind::SqlServer;
     let word = |i: usize| -> String {
         code.get(i).filter(|t| t.kind == TokenKind::Word).map(|t| t.text(sql).to_uppercase()).unwrap_or_default()
     };
@@ -55,6 +59,8 @@ pub fn statements(sql: &str, code: &[Token], loose: bool) -> Vec<Piece> {
             let w = word(i);
             waiting = w == "WITH" || w == "EXPLAIN";
             needs_rows = w == "INSERT" || w == "REPLACE";
+        } else if verb == Verb::Routine {
+            continue;
         } else if verb == Verb::CreateTrigger {
             match word(i).as_str() {
                 "BEGIN" => blocks = Some(blocks.unwrap_or(0) + 1),
@@ -68,11 +74,12 @@ pub fn statements(sql: &str, code: &[Token], loose: bool) -> Vec<Piece> {
             if waiting && main && !matches!(kind(i - 1), Some(TokenKind::Comma)) {
                 waiting = false;
                 needs_rows = matches!(w.as_str(), "INSERT" | "REPLACE");
-            } else if needs_rows && matches!(w.as_str(), "SELECT" | "VALUES" | "WITH") {
+            } else if needs_rows && matches!(w.as_str(), "SELECT" | "VALUES" | "WITH" | "EXEC" | "EXECUTE") {
                 needs_rows = false;
-            } else if verb != Verb::Other
+            } else if (verb != Verb::Other || tsql)
                 && kind(i + 1) != Some(TokenKind::Dot)
-                && begins(&w, &prev, &next, kind(i - 1), kind(i + 1))
+                && (begins(&w, &prev, &next, kind(i - 1), kind(i + 1))
+                    || (tsql && begins_tsql(&w, &prev, &next, kind(i - 1), kind(i + 1))))
             {
                 out.push(Piece { range: start..i, verb });
                 start = i;
@@ -95,6 +102,9 @@ pub fn statements(sql: &str, code: &[Token], loose: bool) -> Vec<Piece> {
 fn first_verb(word: &dyn Fn(usize) -> String, i: usize) -> Verb {
     match word(i).as_str() {
         "SELECT" | "INSERT" | "UPDATE" | "DELETE" | "REPLACE" | "WITH" | "EXPLAIN" | "VALUES" | "MERGE" => Verb::Rows,
+        "CREATE" | "ALTER" if (i + 1..i + 4).any(|n| matches!(word(n).as_str(), "PROCEDURE" | "PROC" | "FUNCTION")) => {
+            Verb::Routine
+        }
         "ALTER" => Verb::Alter,
         "DROP" => Verb::Drop,
         "CREATE" => {
@@ -140,6 +150,44 @@ fn begins(w: &str, prev: &str, next: &str, before: Option<TokenKind>, after: Opt
     }
 }
 
+/// Statements only SQL Server has.
+fn begins_tsql(w: &str, prev: &str, next: &str, before: Option<TokenKind>, after: Option<TokenKind>) -> bool {
+    if matches!(before, Some(TokenKind::Comma | TokenKind::Operator)) || prev == "AS" {
+        return false;
+    }
+    match w {
+        "DECLARE" => after == Some(TokenKind::Param),
+        "SET" => {
+            // Not the SET of an UPDATE, which follows a table.
+            matches!(
+                next,
+                "NOCOUNT"
+                    | "XACT_ABORT"
+                    | "ANSI_NULLS"
+                    | "QUOTED_IDENTIFIER"
+                    | "DATEFORMAT"
+                    | "LANGUAGE"
+                    | "TRANSACTION"
+                    | "IDENTITY_INSERT"
+                    | "ROWCOUNT"
+                    | "STATISTICS"
+                    | "DEADLOCK_PRIORITY"
+                    | "LOCK_TIMEOUT"
+                    | "ARITHABORT"
+                    | "DATEFIRST"
+            ) || (after == Some(TokenKind::Param) && !matches!(before, Some(TokenKind::Word | TokenKind::Quoted)))
+        }
+        "EXEC" | "EXECUTE" => {
+            matches!(after, Some(TokenKind::Word | TokenKind::Quoted | TokenKind::Param | TokenKind::Open))
+        }
+        "PRINT" => matches!(after, Some(TokenKind::String | TokenKind::Param | TokenKind::Word)),
+        "TRUNCATE" => next == "TABLE",
+        "USE" => matches!(after, Some(TokenKind::Word | TokenKind::Quoted)),
+        "BEGIN" | "COMMIT" | "ROLLBACK" => matches!(next, "TRAN" | "TRANSACTION"),
+        _ => false,
+    }
+}
+
 /// A statement to run, by byte offsets, without its semicolon.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Statement {
@@ -156,11 +204,23 @@ pub enum Warning {
     Drop,
 }
 
-/// Splits a script the way the database will: at semicolons only.
+/// Splits a script the way the database will: at semicolons only, or for
+/// SQL Server into its batches.
 pub fn script(sql: &str, kind: DbKind) -> Vec<Statement> {
     let code: Vec<Token> = tokenize(sql, kind).into_iter().filter(Token::is_code).collect();
     let mut out = Vec::new();
-    for p in statements(sql, &code, false) {
+    if kind == DbKind::SqlServer {
+        for b in batches(sql, kind) {
+            let inside = |t: &&Token| b.range.contains(&t.start);
+            let tokens: Vec<Token> = code.iter().filter(inside).copied().collect();
+            let (Some(first), Some(last)) = (tokens.first(), tokens.last()) else { continue };
+            let pieces = statements(sql, &tokens, true, kind);
+            let warning = pieces.iter().find_map(|p| warning(sql, &tokens[p.range.clone()], p.verb));
+            out.push(Statement { range: first.start..last.end, joined: false, warning });
+        }
+        return out;
+    }
+    for p in statements(sql, &code, false, kind) {
         let mut tokens = &code[p.range];
         while let [rest @ .., last] = tokens
             && last.kind == TokenKind::Semicolon
@@ -168,7 +228,7 @@ pub fn script(sql: &str, kind: DbKind) -> Vec<Statement> {
             tokens = rest;
         }
         let (Some(first), Some(last)) = (tokens.first(), tokens.last()) else { continue };
-        let pieces = statements(sql, tokens, true);
+        let pieces = statements(sql, tokens, true, kind);
         let warning = pieces.iter().find_map(|p| warning(sql, &tokens[p.range.clone()], p.verb));
         out.push(Statement { range: first.start..last.end, joined: pieces.len() > 1, warning });
     }
@@ -208,7 +268,7 @@ pub fn add_semicolons(sql: &str, kind: DbKind) -> String {
     let code: Vec<Token> = tokenize(sql, kind).into_iter().filter(Token::is_code).collect();
     let mut out = String::with_capacity(sql.len() + 8);
     let mut done = 0;
-    for p in statements(sql, &code, true) {
+    for p in statements(sql, &code, true, kind) {
         let last = &code[p.range.end - 1];
         out.push_str(&sql[done..last.end]);
         if last.kind != TokenKind::Semicolon {
@@ -230,7 +290,7 @@ mod tests {
 
     fn loose(sql: &str) -> Vec<&str> {
         let code: Vec<Token> = tokenize(sql, DbKind::Sqlite).into_iter().filter(Token::is_code).collect();
-        statements(sql, &code, true)
+        statements(sql, &code, true, DbKind::Sqlite)
             .iter()
             .map(|p| &sql[code[p.range.start].start..code[p.range.end - 1].end])
             .collect()
@@ -262,6 +322,20 @@ mod tests {
             assert_eq!(loose(one), vec![one]);
         }
         assert!(script("SELECT 1 SELECT 2", DbKind::Sqlite)[0].joined);
+    }
+
+    #[test]
+    fn batches_of_sql_server() {
+        let sql =
+            "DECLARE @a int = 1\nSELECT @a\nGO\nUPDATE t SET @x = 1 DELETE FROM t\nGO\nCREATE PROC p AS DROP TABLE t";
+        let all = script(sql, DbKind::SqlServer);
+        assert_eq!(all.len(), 3);
+        assert_eq!(all[0].warning, None);
+        assert_eq!(all[1].warning, Some(Warning::NoWhere("UPDATE")));
+        assert_eq!(all[2].warning, None, "only defined, not run");
+        let w = |sql| script(sql, DbKind::SqlServer)[0].warning.clone();
+        assert_eq!(w("USE shop DROP TABLE t"), Some(Warning::Drop));
+        assert_eq!(w("INSERT INTO t EXEC p"), None);
     }
 
     #[test]

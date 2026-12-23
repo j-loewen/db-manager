@@ -341,6 +341,73 @@ component QueriesDialog inherits Dialog {
     }
 }
 
+component ServerField inherits HorizontalLayout {
+    in property <string> label;
+    spacing: 10px;
+    Text { text: label; width: 110px; color: Theme.text; vertical-alignment: center; }
+    @children
+}
+
+component ServerDialog inherits Dialog {
+    has-field: true;
+    dialog-width: 520px;
+    can-accept: DialogState.server != "";
+    ServerField {
+        label: "Server";
+        Field { text <=> DialogState.server; placeholder: "host, host,port or host\\instance"; init => { self.focus(); } escaped => { DialogState.cancel(); } accepted => { DialogState.accept(); } }
+    }
+    ServerField {
+        label: "Sign in with";
+        ComboBox {
+            height: 30px;
+            model: ["SQL Server login", "Windows user"];
+            current-index <=> DialogState.login;
+        }
+    }
+    if DialogState.login == 0: ServerField {
+        label: "User";
+        Field { text <=> DialogState.user; escaped => { DialogState.cancel(); } accepted => { DialogState.accept(); } }
+    }
+    if DialogState.login == 0: ServerField {
+        label: "Password";
+        Field { text <=> DialogState.password; password: true; escaped => { DialogState.cancel(); } accepted => { DialogState.accept(); } }
+    }
+    if DialogState.login == 0 && DialogState.can-save-password: ServerField {
+        label: "";
+        CheckBox { text: "Save it in Windows Credential Manager"; checked <=> DialogState.save-password; }
+    }
+    ServerField {
+        label: "Database";
+        Field { text <=> DialogState.database; placeholder: "empty: all databases of the server"; escaped => { DialogState.cancel(); } accepted => { DialogState.accept(); } }
+    }
+    ServerField {
+        label: "Name";
+        Field { text <=> DialogState.name; placeholder: "as shown in the list; empty: the server's name"; escaped => { DialogState.cancel(); } accepted => { DialogState.accept(); } }
+    }
+    ServerField {
+        label: "";
+        VerticalLayout {
+            spacing: 4px;
+            CheckBox { text: "Trust the server's certificate (test servers)"; checked <=> DialogState.trust; }
+            CheckBox { text: "Open read-only"; checked <=> DialogState.read-only; }
+        }
+    }
+}
+
+component PasswordDialog inherits Dialog {
+    has-field: true;
+    can-accept: DialogState.password != "";
+    Text { text: DialogState.text; color: Theme.text-secondary; }
+    Field {
+        text <=> DialogState.password;
+        password: true;
+        init => { self.focus(); }
+        escaped => { DialogState.cancel(); }
+        accepted => { if (DialogState.password != "") { DialogState.accept(); } }
+    }
+    if DialogState.can-save-password: CheckBox { text: "Save it in Windows Credential Manager"; checked <=> DialogState.save-password; }
+}
+
 component KeysDialog inherits Dialog {
     dialog-width: 560px;
     closes-only: true;
@@ -385,6 +452,8 @@ export component Dialogs inherits Rectangle {
     if DialogState.open == "table": TableDialog { }
     if DialogState.open == "index": IndexDialog { }
     if DialogState.open == "queries": QueriesDialog { }
+    if DialogState.open == "server": ServerDialog { }
+    if DialogState.open == "password": PasswordDialog { }
     if DialogState.open == "keys": KeysDialog { }
     if DialogState.open == "about": AboutDialog { }
 }

@@ -2,6 +2,7 @@
 //! the server or file; it runs one thing at a time and never blocks the
 //! caller's thread.
 
+pub mod mssql;
 pub mod sqlite;
 
 use async_trait::async_trait;
@@ -20,6 +21,8 @@ pub struct DbError {
     /// Where in the SQL, by byte.
     pub offset: Option<usize>,
     pub cancelled: bool,
+    /// The login was refused or incomplete; another password may help.
+    pub login: bool,
 }
 
 impl DbError {
@@ -47,10 +50,18 @@ pub struct Capabilities {
     pub schemas: bool,
 }
 
+/// A database of a server.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DatabaseInfo {
+    pub name: String,
+    /// Belongs to the server itself.
+    pub system: bool,
+}
+
 /// What one statement of a script did.
 #[derive(Clone, Debug, Default)]
 pub struct Outcome {
-    /// The statement in the script, by byte.
+    /// The statement in the script, by byte. For SQL Server its whole batch.
     pub range: Range<usize>,
     /// Empty for statements that return no rows.
     pub columns: Vec<String>,
@@ -59,6 +70,8 @@ pub struct Outcome {
     pub truncated: bool,
     /// Rows changed.
     pub affected: Option<u64>,
+    /// What happened, in words: PRINT and the like.
+    pub note: Option<String>,
     /// Running it again changes nothing.
     pub reads_only: bool,
     pub elapsed: Duration,
@@ -72,6 +85,8 @@ pub struct ScriptOutcome {
     pub outcomes: Vec<Outcome>,
     /// BEGIN without COMMIT: the changes are not permanent yet.
     pub in_transaction: bool,
+    /// The database in use afterwards, where USE can change it.
+    pub database: Option<String>,
 }
 
 /// Saving failed and nothing was changed.
@@ -88,11 +103,15 @@ pub trait Session: Send + Sync {
     fn kind(&self) -> DbKind;
     fn capabilities(&self) -> Capabilities;
 
+    /// The databases of the server; empty where a connection is one.
+    async fn databases(&self) -> Result<Vec<DatabaseInfo>> {
+        Ok(Vec::new())
+    }
     async fn objects(&self) -> Result<Vec<ObjectInfo>>;
     async fn table(&self, name: &str) -> Result<TableInfo>;
     /// Tables with a foreign key to this one.
     async fn referenced_by(&self, table: &str) -> Result<Vec<String>>;
-    /// The CREATE statement of an index, trigger or view.
+    /// The CREATE statement of an index, trigger, view or procedure.
     async fn definition(&self, name: &str) -> Result<String>;
 
     async fn page(&self, query: &TableQuery, offset: u64, limit: u32) -> Result<Vec<Row>>;
@@ -116,6 +135,7 @@ pub trait Session: Send + Sync {
 pub async fn connect(connection: &Connection) -> Result<Arc<dyn Session>> {
     match connection.kind {
         DbKind::Sqlite => Ok(Arc::new(sqlite::SqliteSession::open(connection, false).await?)),
+        DbKind::SqlServer => Ok(Arc::new(mssql::MssqlSession::open(connection).await?)),
         other => Err(DbError::new(format!("{} is not supported yet.", other.label()))),
     }
 }

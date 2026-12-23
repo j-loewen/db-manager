@@ -4,6 +4,7 @@ use crate::state::*;
 use crate::*;
 use dbm_core::ddl;
 use dbm_core::schema::{ObjectInfo, ObjectKind, TableInfo};
+use dbm_core::{DbKind, schema};
 use slint::{Model, ModelRc, VecModel};
 
 pub struct StructureTab {
@@ -11,6 +12,12 @@ pub struct StructureTab {
     info: Option<TableInfo>,
     pub started: bool,
     error: String,
+}
+
+impl StructureTab {
+    pub fn failed(&self) -> bool {
+        self.started && !self.error.is_empty()
+    }
 }
 
 pub fn open(a: &mut App, conn: &str, name: &str) {
@@ -85,7 +92,11 @@ pub fn show(a: &mut App, id: i32) {
             key: if c.key > 0 { format!("key {}", c.key).trim_end_matches(" 1").into() } else { Default::default() },
             nullable: !c.not_null && !(c.key > 0 && c.type_name.eq_ignore_ascii_case("INTEGER")),
             default: c.default.as_deref().unwrap_or_default().into(),
-            note: if c.generated { "computed".into() } else { Default::default() },
+            note: match () {
+                () if c.auto => "automatic".into(),
+                () if c.generated => "computed".into(),
+                () => Default::default(),
+            },
         })
         .collect();
     let indexes: Vec<StructureItem> = info
@@ -129,7 +140,8 @@ pub fn show(a: &mut App, id: i32) {
         .collect();
     let mut sql = info.sql.clone();
     for s in info.indexes.iter().map(|i| &i.sql).chain(info.triggers.iter().map(|t| &t.1)).filter(|s| !s.is_empty()) {
-        sql.push_str(";\n\n");
+        // SQL Server wants a trigger alone in its batch.
+        sql.push_str(if kind == DbKind::SqlServer { "\nGO\n\n" } else { ";\n\n" });
         sql.push_str(s);
     }
     let (lines, width) = code::view(&sql, kind);
@@ -163,7 +175,7 @@ pub fn reload(a: &mut App) {
 
 pub fn open_rows(a: &mut App) {
     if let Some((conn, t)) = current(a) {
-        table_ui::open(a, &conn, &t.name);
+        table_ui::open(a, &conn, &t.full_name());
     }
 }
 
@@ -176,8 +188,9 @@ pub fn copy_sql(a: &mut App) {
 
 // --- Changing ------------------------------------------------------------------------
 
-fn column() -> NewColumn {
-    NewColumn { r#type: "TEXT".into(), ..Default::default() }
+fn column(kind: DbKind) -> NewColumn {
+    let text = if kind == DbKind::Sqlite { "TEXT" } else { "nvarchar(100)" };
+    NewColumn { r#type: text.into(), ..Default::default() }
 }
 
 fn set_types(a: &App, conn: &str) {
@@ -195,9 +208,10 @@ pub fn new_table(a: &mut App, conn: &str) {
     let ui = a.ui();
     let d = ui.global::<DialogState>();
     d.set_single_column(false);
-    let id = NewColumn { name: "id".into(), r#type: "INTEGER".into(), key: true, ..Default::default() };
-    d.set_columns(ModelRc::new(VecModel::from(vec![id, column()])));
     let kind = a.kind(conn);
+    let number = if kind == DbKind::Sqlite { "INTEGER" } else { "int" };
+    let id = NewColumn { name: "id".into(), r#type: number.into(), key: true, ..Default::default() };
+    d.set_columns(ModelRc::new(VecModel::from(vec![id, column(kind)])));
     dialogs::structure(a, conn, move |a| {
         let name = a.ui().global::<DialogState>().get_name();
         // An empty line at the end is not meant as a column.
@@ -210,9 +224,11 @@ pub fn new_table(a: &mut App, conn: &str) {
 }
 
 pub fn dialog_add_column(a: &mut App) {
+    let types = a.ui().global::<DialogState>().get_types();
+    let kind = if types.iter().any(|t| t == "TEXT") { DbKind::Sqlite } else { DbKind::SqlServer };
     let columns = a.ui().global::<DialogState>().get_columns();
     if let Some(m) = columns.as_any().downcast_ref::<VecModel<NewColumn>>() {
-        m.push(column());
+        m.push(column(kind));
     }
     dialogs::edited(a);
 }
@@ -235,11 +251,11 @@ pub fn add_column(a: &mut App) {
     let ui = a.ui();
     let d = ui.global::<DialogState>();
     d.set_single_column(true);
-    d.set_columns(ModelRc::new(VecModel::from(vec![column()])));
     let kind = a.kind(&conn);
+    d.set_columns(ModelRc::new(VecModel::from(vec![column(kind)])));
     dialogs::structure(a, &conn, move |a| {
         let columns = dialogs::new_columns(a);
-        ddl::add_column(kind, &t.name, columns.first().ok_or("The column needs a name.")?)
+        ddl::add_column(kind, &t.full_name(), columns.first().ok_or("The column needs a name.")?)
     });
 }
 
@@ -255,7 +271,7 @@ pub fn rename_column(a: &mut App, i: i32) {
     let Some(c) = usize::try_from(i).ok().and_then(|i| t.columns.get(i)).map(|c| c.name.clone()) else { return };
     let kind = a.kind(&conn);
     let old = c.clone();
-    rename(a, &conn, &format!("Rename column {c}"), &c, move |new| ddl::rename_column(kind, &t.name, &old, new));
+    rename(a, &conn, &format!("Rename column {c}"), &c, move |new| ddl::rename_column(kind, &t.full_name(), &old, new));
 }
 
 pub fn rename_table(a: &mut App, conn: &str, name: &str) {
@@ -267,7 +283,9 @@ pub fn rename_table(a: &mut App, conn: &str, name: &str) {
     if a.tabs.iter().any(unsaved) {
         return a.notice("Save or discard the changes in this table first.", true);
     }
-    rename(a, conn, &format!("Rename table {name}"), name, move |new| ddl::rename_table(kind, &old, new));
+    // A server keeps the table in its schema; only the name is asked for.
+    let (schema, short) = if kind.is_server() { schema::split_name(name) } else { (None, name.to_string()) };
+    rename(a, conn, &format!("Rename table {name}"), &short, move |new| ddl::rename_table(kind, &old, new));
     // Tabs of the old name would point to nothing.
     let (conn, old) = (conn.to_string(), name.to_string());
     let Some(mut accept) = a.dialog.accept.take() else { return };
@@ -275,6 +293,7 @@ pub fn rename_table(a: &mut App, conn: &str, name: &str) {
         let new = a.ui().global::<DialogState>().get_name().trim().to_string();
         accept(a);
         if !new.is_empty() {
+            let new = schema::full_name(schema.as_deref(), &new);
             for t in a.tabs.iter_mut().filter(|t| t.conn == conn) {
                 match &mut t.page {
                     Page::Table(p) if p.name.eq_ignore_ascii_case(&old) => {
@@ -294,7 +313,7 @@ pub fn rename_table(a: &mut App, conn: &str, name: &str) {
 pub fn drop_column(a: &mut App, i: i32) {
     let Some((conn, t)) = current(a) else { return };
     let Some(c) = usize::try_from(i).ok().and_then(|i| t.columns.get(i)) else { return };
-    let sql = ddl::drop_column(a.kind(&conn), &t.name, &c.name);
+    let sql = ddl::drop_column(a.kind(&conn), &t.full_name(), &c.name, c.default_name.as_deref());
     let title = format!("Drop column {}?", c.name);
     let text = "The column and all its values are deleted. This cannot be undone.";
     confirm_change(a, &conn, &title, text, sql);
@@ -308,24 +327,27 @@ fn confirm_change(a: &mut App, conn: &str, title: &str, text: &str, sql: String)
 
 pub fn drop(a: &mut App, conn: &str, o: &ObjectInfo) {
     let sql = tree_ui::drop_sql(a, conn, o);
-    let title = format!("Drop {} {}?", o.kind.word(), o.name);
+    let title = format!("Drop {} {}?", o.kind.word(), o.full_name());
     if o.kind != ObjectKind::Table {
         let text = match o.kind {
             ObjectKind::View => "The view is deleted. The rows of its tables stay.",
             ObjectKind::Index => "The index is deleted. The rows stay; some queries may get slower.",
-            _ => "The trigger is deleted.",
+            ObjectKind::Trigger => "The trigger is deleted.",
+            _ => "Queries and programs that use it stop working. This cannot be undone.",
         };
         return confirm_change(a, conn, &title, text, sql);
     }
     let Some(s) = a.session(conn) else { return };
-    let (conn, name) = (conn.to_string(), o.name.clone());
+    let (conn, name) = (conn.to_string(), o.full_name());
+    let server = a.kind(&conn).is_server();
     a.spawn(async move { s.referenced_by(&name).await }, move |a, r| {
         let mut text = "The table and all its rows are deleted. This cannot be undone.".to_string();
         if let Ok(tables) = r
             && !tables.is_empty()
         {
             text.push_str(&format!(
-                "\n\nThese tables have a foreign key to it and will point to nothing: {}",
+                "\n\nThese tables have a foreign key to it and {}: {}",
+                if server { "must be dropped or changed first" } else { "will point to nothing" },
                 tables.join(", ")
             ));
         }
@@ -341,7 +363,7 @@ fn drop_named(a: &mut App, i: i32, kind: ObjectKind) {
         _ => t.triggers.get(i).map(|x| x.0.clone()),
     };
     if let Some(name) = name {
-        drop(a, &conn, &ObjectInfo { kind, schema: None, name, parent: t.name });
+        drop(a, &conn, &ObjectInfo { kind, schema: t.schema.clone(), name, parent: t.full_name() });
     }
 }
 
@@ -355,7 +377,7 @@ pub fn drop_trigger(a: &mut App, i: i32) {
 
 pub fn add_index(a: &mut App) {
     if let Some((conn, t)) = current(a) {
-        new_index(a, &conn, &t.name);
+        new_index(a, &conn, &t.full_name());
     }
 }
 
@@ -388,7 +410,7 @@ pub fn new_index(a: &mut App, conn: &str, table: &str) {
                     order.push(c);
                 }
             }
-            ddl::create_index(kind, &d.get_name(), &t.name, &order, d.get_unique())
+            ddl::create_index(kind, &d.get_name(), &t.full_name(), &order, d.get_unique())
         });
     });
 }

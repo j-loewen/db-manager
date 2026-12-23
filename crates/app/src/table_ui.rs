@@ -47,10 +47,9 @@ pub fn open(a: &mut App, conn: &str, name: &str) {
     if let Some(i) = a.tabs.iter().position(same) {
         return tabs::activate(a, i);
     }
-    let is_view = a
-        .conns
-        .get(conn)
-        .is_some_and(|c| c.objects.iter().any(|o| o.kind == ObjectKind::View && o.name.eq_ignore_ascii_case(name)));
+    let is_view = a.conns.get(conn).is_some_and(|c| {
+        c.objects.iter().any(|o| o.kind == ObjectKind::View && o.full_name().eq_ignore_ascii_case(name))
+    });
     let tab = TableTab {
         name: name.into(),
         is_view,
@@ -101,7 +100,7 @@ pub fn load(a: &mut App, id: i32) {
                     t.session = Some(session);
                     t.error.clear();
                     t.is_view = table.kind == ObjectKind::View;
-                    t.name = table.name.clone();
+                    t.name = table.full_name();
                     let mut source = TableRows::new(TableQuery::all(table.clone()), read_only);
                     // A reload keeps the generation counting.
                     source.generation = t.rows().map_or(0, |r| r.generation + 1);
@@ -127,7 +126,7 @@ fn columns(table: &TableInfo) -> Vec<Column> {
         .columns
         .iter()
         .map(|c| {
-            let auto = c.key == 1 && c.type_name.eq_ignore_ascii_case("INTEGER");
+            let auto = c.auto || (c.key == 1 && c.type_name.eq_ignore_ascii_case("INTEGER"));
             Column {
                 name: c.name.clone(),
                 detail: c.type_name.to_lowercase(),
@@ -136,6 +135,7 @@ fn columns(table: &TableInfo) -> Vec<Column> {
                 affinity: c.affinity,
                 generated: c.generated,
                 default: match &c.default {
+                    _ if c.auto => "automatic".into(),
                     _ if c.generated => "computed".into(),
                     Some(d) => d.clone(),
                     None if auto => "automatic".into(),
