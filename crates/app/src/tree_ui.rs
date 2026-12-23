@@ -104,6 +104,7 @@ pub fn show(a: &mut App) {
             }
         }
     }
+    ui.global::<AppState>().set_tree_tip(Default::default());
     let index = selected.and_then(|s| nodes.iter().position(|n| *n == s));
     a.nodes = nodes;
     match slint::Model::as_any(&state.get_rows()).downcast_ref::<VecModel<TreeRow>>() {
@@ -358,8 +359,8 @@ pub fn after_change(a: &mut App, conn: &str) {
     let ids: Vec<i32> = a.tabs.iter().filter(|t| t.conn == conn).map(|t| t.id).collect();
     for id in ids {
         match a.tab(id).map(|t| &t.page) {
-            Some(Page::Structure(_)) => structure_ui::load(a, id),
-            Some(Page::Table(t)) if t.changes() == 0 => table_ui::load(a, id),
+            Some(Page::Structure(s)) if s.started => structure_ui::load(a, id),
+            Some(Page::Table(t)) if t.started && t.changes() == 0 => table_ui::load(a, id),
             _ => {}
         }
     }

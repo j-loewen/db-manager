@@ -1,4 +1,4 @@
-import { EditorState, Theme } from "globals.slint";
+import { AppState, DialogState, EditorState, Theme } from "globals.slint";
 import { Bar } from "controls.slint";
 
 /// Draws what the text buffer in Rust shows, and sends it keys and clicks.
@@ -18,7 +18,8 @@ export component SqlEditor inherits Rectangle {
     property <length> size-sum: self.width + self.height * 7 + cell * 1000 + gutter * 3;
     changed size-sum => { report(); }
     property <int> focus-request: EditorState.focus-request;
-    changed focus-request => { keys.focus(); }
+    // Handled a moment later: a dialog may have opened by then.
+    changed focus-request => { if (DialogState.open == "" && AppState.menu-open < 0) { keys.focus(); } }
 
     ruler := Text {
         visible: false;

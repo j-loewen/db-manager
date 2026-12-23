@@ -9,6 +9,7 @@ use slint::{Model, ModelRc, VecModel};
 pub struct StructureTab {
     pub name: String,
     info: Option<TableInfo>,
+    pub started: bool,
     error: String,
 }
 
@@ -17,9 +18,8 @@ pub fn open(a: &mut App, conn: &str, name: &str) {
     if let Some(i) = a.tabs.iter().position(same) {
         return tabs::activate(a, i);
     }
-    let tab = StructureTab { name: name.into(), info: None, error: String::new() };
-    let id = tabs::add(a, conn, format!("{name} (structure)"), Page::Structure(Box::new(tab)));
-    load(a, id);
+    let tab = StructureTab { name: name.into(), info: None, started: false, error: String::new() };
+    tabs::add(a, conn, format!("{name} (structure)"), Page::Structure(Box::new(tab)));
 }
 
 fn tab(a: &mut App, id: i32) -> Option<&mut StructureTab> {
@@ -33,7 +33,9 @@ pub fn load(a: &mut App, id: i32) {
     let Some(conn) = a.tab(id).map(|t| t.conn.clone()) else { return };
     let info = a.connection(&conn);
     let session = a.session(&conn);
-    let Some(name) = tab(a, id).map(|t| t.name.clone()) else { return };
+    let Some(t) = tab(a, id) else { return };
+    t.started = true;
+    let name = t.name.clone();
     a.spawn(
         async move {
             match session {

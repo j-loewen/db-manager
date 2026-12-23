@@ -6,7 +6,10 @@ mod dialogs;
 #[cfg(feature = "drive")]
 mod drive;
 mod export_ui;
+#[cfg(windows)]
+mod frame;
 mod grid;
+mod menu;
 mod query_ui;
 mod settings_ui;
 mod state;
@@ -71,6 +74,8 @@ fn main() -> anyhow::Result<()> {
         next_id: 1,
         store,
         shown: Default::default(),
+        grid_size: (800.0, 400.0),
+        restoring: false,
         nodes: Vec::new(),
         dialog: Default::default(),
         cell: None,
@@ -112,6 +117,9 @@ fn key(a: &mut App, text: &str, control: bool, shift: bool, alt: bool) -> bool {
     if is(Key::Escape) && ui.global::<AppState>().get_settings_open() {
         ui.global::<AppState>().set_settings_open(false);
         tabs::focus(a);
+        return true;
+    }
+    if (is(Key::F10) || (alt && !control && !shift)) && menu::shortcut(a, lower, alt) {
         return true;
     }
     if control && !alt {
@@ -203,7 +211,18 @@ fn wire(ui: &MainWindow) {
             slint::CloseRequestResponse::KeepWindowShown
         }
     });
-    ui.window().on_winit_window_event(|_, event| {
+    #[cfg(windows)]
+    let mut framed = false;
+    ui.window().on_winit_window_event(move |_, event| {
+        // The first event shows that the window exists now.
+        #[cfg(windows)]
+        if !std::mem::replace(&mut framed, true) {
+            slint::Timer::single_shot(std::time::Duration::ZERO, || {
+                if !frame::install(&with(|a| a.ui())) {
+                    tracing::warn!("the menu could not be put into the title bar");
+                }
+            });
+        }
         if let winit::event::WindowEvent::DroppedFile(path) = event {
             let path: PathBuf = Path::new(path).into();
             // Not inside the event itself: the window may be drawing.
@@ -219,6 +238,11 @@ fn wire(ui: &MainWindow) {
     s.on_activate_tab(|i| with(|a| tabs::activate(a, at(i))));
     s.on_close_tab(|i| with(|a| tabs::close(a, at(i))));
     s.on_close_others(|i| with(|a| tabs::close_others(a, at(i))));
+    s.on_open_menu(|i| with(|a| menu::open(a, i)));
+    s.on_menu_key(|t| with(|a| menu::key(a, &t)));
+    s.on_menu_action(|what| with(|a| menu::action(a, &what)));
+    s.on_minimize_window(|| with(|a| a.ui().window().set_minimized(true)));
+    s.on_close_window(|| with(menu::close_window));
     s.on_dismiss_notice(|| with(|a| a.ui().global::<AppState>().set_notice(Default::default())));
     s.on_key(|t, c, s, al| with(|a| key(a, &t, c, s, al)));
 

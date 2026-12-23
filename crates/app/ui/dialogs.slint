@@ -1,5 +1,5 @@
 import { CheckBox, ComboBox, ListView, ScrollView, Spinner, TextEdit } from "std-widgets.slint";
-import { DialogState, Icons, Theme } from "globals.slint";
+import { AppState, DialogState, Icons, Theme } from "globals.slint";
 import { CodeView, Field, ToolButton } from "controls.slint";
 
 /// Dims the window, holds the content and the buttons.
@@ -18,6 +18,10 @@ component Dialog inherits Rectangle {
         init => { if (!root.has-field) { self.focus(); } }
         key-pressed(event) => {
             if (event.text == Key.Escape) {
+                DialogState.cancel();
+                return accept;
+            }
+            if (event.text == Key.Return && root.closes-only) {
                 DialogState.cancel();
                 return accept;
             }
@@ -337,6 +341,41 @@ component QueriesDialog inherits Dialog {
     }
 }
 
+component KeysDialog inherits Dialog {
+    dialog-width: 560px;
+    closes-only: true;
+    VerticalLayout {
+        for row in [
+            { what: "New query", keys: "Ctrl+N" },
+            { what: "Open a file", keys: "Ctrl+O" },
+            { what: "Close the tab, open it again", keys: "Ctrl+W, Ctrl+Shift+T" },
+            { what: "Next tab, previous tab", keys: "Ctrl+Tab, Ctrl+Shift+Tab" },
+            { what: "Open the menu", keys: "F10, or Alt and its first letter" },
+            { what: "Run the query", keys: "F5, Ctrl+Enter" },
+            { what: "Save the changes, or the query", keys: "Ctrl+S" },
+            { what: "History and saved queries", keys: "Ctrl+H" },
+            { what: "Format, minimize", keys: "Shift+Alt+F, Shift+Alt+M" },
+            { what: "Comment lines", keys: "Ctrl+/" },
+            { what: "Reload the table", keys: "F5" },
+            { what: "Filter columns", keys: "Ctrl+F" },
+            { what: "Edit the cell", keys: "F2, Enter, or type" },
+            { what: "Set NULL", keys: "Ctrl+0" },
+            { what: "New row, delete rows", keys: "Ins, Del" },
+            { what: "Copy, copy with headers, paste", keys: "Ctrl+C, Ctrl+Shift+C, Ctrl+V" }
+        ]: HorizontalLayout {
+            height: 25px;
+            Text { text: row.what; color: Theme.text; vertical-alignment: center; horizontal-stretch: 1; }
+            Text { text: row.keys; color: Theme.text-secondary; vertical-alignment: center; }
+        }
+    }
+}
+
+component AboutDialog inherits Dialog {
+    closes-only: true;
+    Text { text: "Version " + AppState.version; color: Theme.text; }
+    Text { text: "Browse, query and edit databases.\nLicence: AGPL-3.0-only"; color: Theme.text-secondary; wrap: word-wrap; }
+}
+
 export component Dialogs inherits Rectangle {
     visible: DialogState.open != "";
     if DialogState.open == "confirm": ConfirmDialog { }
@@ -346,4 +385,6 @@ export component Dialogs inherits Rectangle {
     if DialogState.open == "table": TableDialog { }
     if DialogState.open == "index": IndexDialog { }
     if DialogState.open == "queries": QueriesDialog { }
+    if DialogState.open == "keys": KeysDialog { }
+    if DialogState.open == "about": AboutDialog { }
 }

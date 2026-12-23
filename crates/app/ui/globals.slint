@@ -37,6 +37,11 @@ export global Icons {
     out property <image> view: @image-url("icons/view.svg");
     out property <image> warning: @image-url("icons/warning.svg");
 
+    out property <image> window-close: @image-url("icons/window-close.svg");
+    out property <image> window-maximize: @image-url("icons/window-maximize.svg");
+    out property <image> window-minimize: @image-url("icons/window-minimize.svg");
+    out property <image> window-restore: @image-url("icons/window-restore.svg");
+
     /// By the name the Rust side uses.
     public pure function named(name: string) -> image {
         if (name == "database") { return database; }
@@ -157,6 +162,23 @@ export global AppState {
     callback activate-tab(int);
     callback close-tab(int);
     callback close-others(int);
+    /// The app draws the title bar itself.
+    in property <bool> own-frame;
+    in property <bool> maximized;
+    in property <bool> maximize-hover;
+    callback minimize-window();
+    callback close-window();
+    /// Index of the open menu, or -1.
+    in property <int> menu-open: -1;
+    in-out property <int> menu-current: -1;
+    in-out property <length> menu-end;
+    in property <bool> can-reopen;
+    callback open-menu(int);
+    callback menu-key(string);
+    callback menu-action(string);
+    /// The whole message of an error in the tree, while the mouse is on it.
+    in-out property <string> tree-tip;
+    in-out property <length> tree-tip-y;
     callback dismiss-notice();
     /// Keys nothing else used; true when it did something.
     callback key(string, bool, bool, bool) -> bool;

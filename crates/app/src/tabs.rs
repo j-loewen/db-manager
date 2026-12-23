@@ -10,7 +10,9 @@ pub fn add(a: &mut App, conn: &str, title: String, page: Page) -> i32 {
     a.next_id += 1;
     let at = a.active.map_or(a.tabs.len(), |i| i + 1).min(a.tabs.len());
     a.tabs.insert(at, Tab { id, conn: conn.into(), title, page });
-    activate(a, at);
+    if !a.restoring {
+        activate(a, at);
+    }
     id
 }
 
@@ -59,6 +61,12 @@ pub fn show(a: &mut App) {
     };
     let id = tab.id;
     state.set_page(page.into());
+    // The first look at a tab loads it.
+    match &mut a.current().expect("checked above").page {
+        Page::Table(t) if !t.started => return table_ui::load(a, id),
+        Page::Structure(s) if !s.started => return structure_ui::load(a, id),
+        _ => {}
+    }
     match page {
         "rows" => table_ui::show(a, id),
         "query" => query_ui::show(a, id),
@@ -91,6 +99,7 @@ pub fn bar(a: &App) {
         Some(m) => grid::sync(m, items),
         None => state.set_tabs(ModelRc::new(VecModel::from(items))),
     }
+    state.set_can_reopen(!a.closed.is_empty());
     state.set_active(a.active.map_or(-1, |i| i as i32));
 }
 
@@ -224,11 +233,13 @@ pub fn restore(a: &mut App, w: SavedWindow) {
         }
     }
     if a.settings.restore_tabs {
+        a.restoring = true;
         for tab in w.tabs {
             a.active = a.tabs.len().checked_sub(1);
             restore_tab(a, tab);
         }
-        activate(a, w.active);
+        a.restoring = false;
+        activate(a, w.active.min(a.tabs.len().saturating_sub(1)));
     }
     a.closed.clear();
 }

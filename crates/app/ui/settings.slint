@@ -91,7 +91,7 @@ export component SettingsPage inherits Rectangle {
                     spacing: 4px;
                     alignment: start;
                     Group { text: "Appearance"; }
-                    Row { label: "Theme"; Pick { choices: ["Like Windows", "Light", "Dark"]; index <=> SettingsState.theme; } }
+                    Row { label: "Theme"; Pick { choices: ["System", "Light", "Dark"]; index <=> SettingsState.theme; } }
                     Row {
                         label: "Editor font size";
                         VerticalLayout { alignment: center; width: 210px; SpinBox { minimum: 9; maximum: 28; value <=> SettingsState.font-size; edited => { SettingsState.changed(); } } }

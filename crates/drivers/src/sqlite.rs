@@ -90,7 +90,7 @@ impl SqliteSession {
             return Err(DbError::new(format!("{} exists already.", path.display())));
         }
         if !create && !path.is_file() {
-            return Err(DbError::new(format!("{} was not found.", path.display())));
+            return Err(DbError::new(format!("File not found: {}", path.display())));
         }
         let (jobs, inbox) = channel::<Job>();
         let (ready, opened) = tokio::sync::oneshot::channel();

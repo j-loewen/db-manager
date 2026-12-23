@@ -7,8 +7,9 @@ import { GridView } from "grid.slint";
 import { StructureView } from "structure.slint";
 import { SettingsPage } from "settings.slint";
 import { Dialogs } from "dialogs.slint";
+import { MenuBarRow, MenuEntry, MenuItems, MenuPanel, MenuState } from "menu.slint";
 
-export { AppState, CodeLine, CodeMark, CodeSpan, DialogState, EditorState, GridCell, GridCol, GridRow, GridState, NewColumn, PickItem, QueryItem, QueryState, ResultTab, SettingsState, StructureColumn, StructureItem, StructureState, TabItem, TableState, TreeRow, TreeState }
+export { AppState, CodeLine, CodeMark, CodeSpan, DialogState, EditorState, GridCell, GridCol, GridRow, GridState, MenuEntry, MenuItems, MenuState, NewColumn, PickItem, QueryItem, QueryState, ResultTab, SettingsState, StructureColumn, StructureItem, StructureState, TabItem, TableState, TreeRow, TreeState }
 
 component TabBar inherits Rectangle {
     height: 34px;
@@ -277,27 +278,8 @@ export component MainWindow inherits Window {
             AppState.key(event.text, event.modifiers.control, event.modifiers.shift, event.modifiers.alt) ? accept : reject
         }
         VerticalLayout {
-            Rectangle {
-                height: 42px;
-                background: Theme.window;
-                z: 20;
-                HorizontalLayout {
-                    padding-left: 12px;
-                    padding-right: 10px;
-                    padding-top: 7px;
-                    padding-bottom: 7px;
-                    spacing: 6px;
-                    Image { source: @image-url("app-icon.svg"); width: 22px; }
-                    Text { text: "DB Manager"; font-size: 14px; font-weight: 600; color: Theme.text; vertical-alignment: center; }
-                    Rectangle { width: 10px; }
-                    ToolButton { icon: Icons.folder; text: "Open file"; tooltip: "Open a database file (Ctrl+O)"; clicked => { AppState.open-file(); } }
-                    ToolButton { icon: Icons.database; text: "New database"; clicked => { AppState.new-database(); } }
-                    ToolButton { icon: Icons.query; text: "New query"; tooltip: "New query (Ctrl+N)"; clicked => { AppState.new-query(); } }
-                    Rectangle { horizontal-stretch: 1; }
-                    ToolButton { icon: Icons.settings; text: "Settings"; checked: AppState.settings-open; clicked => { AppState.settings-open = !AppState.settings-open; } }
-                }
-                Rectangle { y: parent.height - 1px; height: 1px; background: Theme.stroke; }
-            }
+            MenuBarRow { }
+            Rectangle { height: 1px; background: Theme.stroke; }
             body := Rectangle {
                 vertical-stretch: 1;
                 HorizontalLayout {
@@ -359,5 +341,20 @@ export component MainWindow inherits Window {
             }
         }
     }
-    Dialogs { width: 100%; height: 100%; }
+    if AppState.tree-tip != "": Rectangle {
+        x: 14px;
+        y: AppState.tree-tip-y;
+        width: min(tip-text.preferred-width + 18px, 620px);
+        height: tip-text.preferred-height + 12px;
+        background: Theme.panel;
+        border-color: Theme.field-stroke;
+        border-width: 1px;
+        border-radius: 4px;
+        drop-shadow-blur: 10px;
+        drop-shadow-color: #00000030;
+        tip-text := Text { x: 9px; width: parent.width - 18px; text: AppState.tree-tip; color: Theme.text; wrap: word-wrap; }
+    }
+    // Below the bar, so that the window can still be moved and closed.
+    if AppState.menu-open >= 0: MenuPanel { x: 0; y: 36px; width: 100%; height: parent.height - 36px; }
+    Dialogs { x: 0; y: 36px; width: 100%; height: parent.height - 36px; }
 }

@@ -76,6 +76,10 @@ pub struct App {
     pub next_id: i32,
     pub store: Option<Store>,
     pub shown: Shown,
+    /// Room for rows in the grid on screen, whichever tab it shows.
+    pub grid_size: (f32, f32),
+    /// Tabs are being restored: they load when they are looked at.
+    pub restoring: bool,
     pub nodes: Vec<tree_ui::Node>,
     pub dialog: Dialog,
     pub cell: Option<dialogs::CellEdit>,

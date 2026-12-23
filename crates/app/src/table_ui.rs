@@ -22,6 +22,8 @@ pub struct TableTab {
     /// Counts rows beside the reading.
     counter: Option<Arc<dyn Session>>,
     pub grid: Option<Grid>,
+    /// Was read, or is being read.
+    pub started: bool,
     pub filters: Vec<String>,
     pub show_filters: bool,
     pub error: String,
@@ -55,6 +57,7 @@ pub fn open(a: &mut App, conn: &str, name: &str) {
         session: None,
         counter: None,
         grid: None,
+        started: false,
         filters: Vec::new(),
         show_filters: false,
         error: String::new(),
@@ -62,8 +65,7 @@ pub fn open(a: &mut App, conn: &str, name: &str) {
         saving: false,
         elapsed: Duration::ZERO,
     };
-    let id = tabs::add(a, conn, name.into(), Page::Table(Box::new(tab)));
-    load(a, id);
+    tabs::add(a, conn, name.into(), Page::Table(Box::new(tab)));
 }
 
 /// Reads the table's structure and its first rows.
@@ -72,24 +74,25 @@ pub fn load(a: &mut App, id: i32) {
     let info = a.connection(&conn);
     let Some(t) = a.table_tab(id) else { return };
     t.loading = true;
+    t.started = true;
     let (name, session) = (t.name.clone(), t.session.clone());
-    let start = Instant::now();
     a.spawn(
         async move {
+            let start = Instant::now();
             let s = match session {
                 Some(s) => s,
                 None => dbm_drivers::connect(&info).await?,
             };
             let table = Arc::new(s.table(&name).await?);
             let rows = s.page(&TableQuery::all(table.clone()), 0, grid::PAGE as u32).await?;
-            Ok::<_, dbm_drivers::DbError>((s, table, rows))
+            Ok::<_, dbm_drivers::DbError>((s, table, rows, start.elapsed()))
         },
         move |a, r| {
             let Some(t) = a.table_tab(id) else { return };
             t.loading = false;
-            t.elapsed = start.elapsed();
             match r {
-                Ok((session, table, rows)) => {
+                Ok((session, table, rows, elapsed)) => {
+                    t.elapsed = elapsed;
                     let read_only = match table.editable() {
                         Err(why) => Some(why.to_string()),
                         Ok(()) if session.capabilities().read_only => Some("The database is open read-only.".into()),
@@ -103,10 +106,7 @@ pub fn load(a: &mut App, id: i32) {
                     // A reload keeps the generation counting.
                     source.generation = t.rows().map_or(0, |r| r.generation + 1);
                     source.add_page(0, rows, 0);
-                    let mut grid = Grid::new(columns(&table), Source::Table(Box::new(source)));
-                    if let Some(old) = &t.grid {
-                        (grid.width, grid.height) = (old.width, old.height);
-                    }
+                    let grid = Grid::new(columns(&table), Source::Table(Box::new(source)));
                     t.filters = vec![String::new(); table.columns.len()];
                     t.grid = Some(grid);
                     count(a, id);
@@ -179,8 +179,12 @@ fn fetch(a: &mut App, id: i32) {
     let Some(rows) = grid.table_mut().filter(|r| !r.fetching) else { return };
     rows.fetching = true;
     let (query, generation) = (rows.query.clone(), rows.generation);
-    let start = Instant::now();
-    a.spawn(async move { session.page(&query, page * grid::PAGE, grid::PAGE as u32).await }, move |a, r| {
+    let work = async move {
+        let start = Instant::now();
+        let r = session.page(&query, page * grid::PAGE, grid::PAGE as u32).await;
+        (r, start.elapsed())
+    };
+    a.spawn(work, move |a, (r, elapsed)| {
         let Some(t) = a.table_tab(id) else { return };
         let Some(rows) = t.rows().filter(|r| r.generation == generation) else { return };
         rows.fetching = false;
@@ -188,7 +192,7 @@ fn fetch(a: &mut App, id: i32) {
             Ok(r) => {
                 rows.add_page(page, r, near);
                 if page == 0 {
-                    t.elapsed = start.elapsed();
+                    t.elapsed = elapsed;
                 }
             }
             Err(e) => {
@@ -302,7 +306,9 @@ pub fn draw(a: &mut App) {
         Some(Page::Table(t)) => t.filters.clone(),
         _ => Vec::new(),
     };
+    let size = a.grid_size;
     if let Some(g) = current_grid(a) {
+        (g.width, g.height) = size;
         g.measure();
         g.clamp();
         g.draw(&filters, &shown);
@@ -351,10 +357,9 @@ fn changed(a: &mut App) {
 // --- Mouse and keyboard --------------------------------------------------------
 
 pub fn resized(a: &mut App, width: f32, height: f32) {
-    if let Some(g) = current_grid(a)
-        && (g.width, g.height) != (width, height)
-    {
-        (g.width, g.height) = (width, height);
+    // While a page is being built it has no size yet.
+    if width > 0.0 && height > 0.0 && a.grid_size != (width, height) {
+        a.grid_size = (width, height);
         draw(a);
     }
 }
@@ -499,6 +504,7 @@ pub fn action(a: &mut App, what: &str) {
         "null" => set_null(a),
         "copy" => copy(a, false),
         "copy-headers" => copy(a, true),
+        "paste" => paste(a),
         "add" => add_row(a),
         "duplicate" => {
             if let Some(g) = current_grid(a) {

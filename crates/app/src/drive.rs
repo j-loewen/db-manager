@@ -116,6 +116,7 @@ fn key(w: &slint::Window, keys: &str) {
             "pgdn" => Key::PageDown,
             "f2" => Key::F2,
             "f5" => Key::F5,
+            "f10" => Key::F10,
             other => {
                 press(w, other.into());
                 continue;

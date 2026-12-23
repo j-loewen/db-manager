@@ -1,5 +1,5 @@
 import { ListView, Spinner } from "std-widgets.slint";
-import { Icons, Theme, TreeRow, TreeState } from "globals.slint";
+import { AppState, Icons, Theme, TreeRow, TreeState } from "globals.slint";
 import { Field } from "controls.slint";
 
 export component Sidebar inherits Rectangle {
@@ -57,6 +57,10 @@ export component Sidebar inherits Rectangle {
                     accessible-role: list-item;
                     accessible-label: row.text;
                     touch := TouchArea {
+                        changed has-hover => {
+                            AppState.tree-tip-y = self.absolute-position.y + 28px;
+                            AppState.tree-tip = self.has-hover && row.error ? row.text : "";
+                        }
                         double-clicked => { TreeState.activated(i); }
                         pointer-event(e) => {
                             if (e.kind != PointerEventKind.down) { return; }

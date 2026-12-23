@@ -1,5 +1,5 @@
 import { Spinner } from "std-widgets.slint";
-import { GridState, Icons, Theme } from "globals.slint";
+import { AppState, DialogState, GridState, Icons, Theme } from "globals.slint";
 import { Bar } from "controls.slint";
 
 /// Rows and columns. Rust sends only what is visible, with positions, so
@@ -20,7 +20,8 @@ export component GridView inherits Rectangle {
     property <length> size-sum: self.width + self.height * 7 + top * 3 + side * 5;
     changed size-sum => { report(); }
     property <int> focus-request: GridState.focus-request;
-    changed focus-request => { keys.focus(); }
+    // Handled a moment later: a dialog may have opened by then.
+    changed focus-request => { if (DialogState.open == "" && AppState.menu-open < 0) { keys.focus(); } }
 
     /// Takes the keyboard when it appears; a result below the editor does not.
     in property <bool> takes-focus;

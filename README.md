@@ -24,6 +24,7 @@ now. SQL Server, Oracle, PostgreSQL and MySQL are planned, in that order.
 
 | Key | |
 |---|---|
+| F10, Alt+F | Open the menu, open the File menu (E, V, Q, H for the others) |
 | Ctrl+O, Ctrl+N | Open a file, new query |
 | Ctrl+W, Ctrl+Shift+T | Close the tab, open it again |
 | Ctrl+Tab | Next tab |
@@ -56,7 +57,8 @@ folder, for example for tests.
 ## Development
 
 ```
-cargo run -p db-manager -- some.db
+# <file> is optional: a database to open, for example D:\data\shop.db
+cargo run -p db-manager -- <file>
 cargo test --workspace
 cargo clippy --workspace --all-targets --all-features -- -D warnings
 ```
