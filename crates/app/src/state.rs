@@ -31,6 +31,10 @@ pub struct Conn {
     pub databases: Vec<DatabaseInfo>,
     pub expanded: bool,
     pub groups: HashSet<ObjectKind>,
+    /// Tables whose indexes and triggers are shown.
+    pub tables: HashSet<String>,
+    /// Folders below a table that were closed.
+    pub closed: HashSet<(String, ObjectKind)>,
 }
 
 impl Default for Conn {
@@ -41,6 +45,8 @@ impl Default for Conn {
             databases: Vec::new(),
             expanded: false,
             groups: HashSet::from([ObjectKind::Table]),
+            tables: HashSet::new(),
+            closed: HashSet::new(),
         }
     }
 }

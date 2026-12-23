@@ -7,6 +7,7 @@ use dbm_core::ddl;
 use dbm_core::schema::{ObjectInfo, ObjectKind};
 use dbm_drivers::{DatabaseInfo, Session};
 use slint::{ModelRc, VecModel};
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -14,6 +15,8 @@ use std::sync::Arc;
 pub enum Node {
     Conn(String),
     Group(String, ObjectKind),
+    /// The indexes or triggers of a table.
+    Below(String, String, ObjectKind),
     Object(String, ObjectInfo),
     Info(String),
 }
@@ -21,7 +24,7 @@ pub enum Node {
 impl Node {
     pub fn conn(&self) -> &str {
         match self {
-            Node::Conn(c) | Node::Group(c, _) | Node::Object(c, _) | Node::Info(c) => c,
+            Node::Conn(c) | Node::Group(c, _) | Node::Below(c, ..) | Node::Object(c, _) | Node::Info(c) => c,
         }
     }
 }
@@ -103,34 +106,100 @@ impl Rows<'_> {
         }
     }
 
+    fn found(&self, o: &ObjectInfo) -> bool {
+        self.filter.is_empty() || o.full_name().to_lowercase().contains(&self.filter)
+    }
+
+    fn folder(&mut self, node: Node, kind: ObjectKind, count: usize, level: i32, expanded: bool) {
+        self.add(
+            node,
+            TreeRow {
+                icon: "folder".into(),
+                text: kind.plural().into(),
+                detail: count.to_string().into(),
+                level,
+                expandable: true,
+                expanded,
+                ..Default::default()
+            },
+        );
+    }
+
     fn objects(&mut self, id: &str, s: &Conn, level: i32) {
         let searching = !self.filter.is_empty();
+        // Indexes and triggers stand below their table.
+        let tables: HashSet<String> =
+            s.objects.iter().filter(|o| o.kind.has_rows()).map(|o| o.full_name().to_lowercase()).collect();
+        let mut below: HashMap<String, Vec<&ObjectInfo>> = HashMap::new();
+        for o in s.objects.iter().filter(|o| !o.kind.has_rows() && !o.parent.is_empty()) {
+            let parent = o.parent.to_lowercase();
+            if tables.contains(&parent) {
+                below.entry(parent).or_default().push(o);
+            }
+        }
         for kind in ObjectKind::ALL {
-            let found = |o: &&ObjectInfo| !searching || o.full_name().to_lowercase().contains(&self.filter);
-            let all: Vec<&ObjectInfo> = s.objects.iter().filter(|o| o.kind == kind).filter(found).collect();
+            // What is below each, and whether that is what was looked for.
+            let mut all: Vec<(&ObjectInfo, Vec<&ObjectInfo>, bool)> = Vec::new();
+            for o in s.objects.iter().filter(|o| o.kind == kind) {
+                if !kind.has_rows() {
+                    if self.found(o) && !tables.contains(&o.parent.to_lowercase()) {
+                        all.push((o, Vec::new(), false));
+                    }
+                    continue;
+                }
+                let children = below.remove(&o.full_name().to_lowercase()).unwrap_or_default();
+                if self.found(o) {
+                    all.push((o, children, false));
+                } else {
+                    let children: Vec<_> = children.into_iter().filter(|c| self.found(c)).collect();
+                    if !children.is_empty() {
+                        all.push((o, children, true));
+                    }
+                }
+            }
             if all.is_empty() && (kind != ObjectKind::Table || searching) {
                 continue;
             }
             // While searching, tables and views are what is looked for.
             let expanded = s.groups.contains(&kind) || (searching && kind.has_rows());
-            self.add(
-                Node::Group(id.into(), kind),
-                TreeRow {
-                    icon: "folder".into(),
-                    text: kind.plural().into(),
-                    detail: all.len().to_string().into(),
-                    level,
-                    expandable: true,
-                    expanded,
-                    ..Default::default()
-                },
-            );
-            for o in all.into_iter().filter(|_| expanded) {
+            self.folder(Node::Group(id.into(), kind), kind, all.len(), level, expanded);
+            for (o, children, found_below) in all.into_iter().filter(|_| expanded) {
+                let name = o.full_name();
+                let open = !children.is_empty() && (found_below || s.tables.contains(&name));
                 let row = TreeRow {
                     icon: kind.word().into(),
-                    text: o.full_name().into(),
+                    text: name.as_str().into(),
                     // SQLite gives a table itself as its parent.
-                    detail: if o.kind.has_rows() { "" } else { &o.parent }.into(),
+                    detail: if kind.has_rows() { "" } else { &o.parent }.into(),
+                    level: level + 1,
+                    expandable: !children.is_empty(),
+                    expanded: open,
+                    ..Default::default()
+                };
+                self.add(Node::Object(id.into(), o.clone()), row);
+                if open {
+                    self.below(id, s, &name, &children, level + 2, found_below);
+                }
+            }
+        }
+    }
+
+    /// The indexes and triggers of a table.
+    fn below(&mut self, id: &str, s: &Conn, table: &str, children: &[&ObjectInfo], level: i32, found: bool) {
+        for kind in [ObjectKind::Index, ObjectKind::Trigger] {
+            let mut all: Vec<&ObjectInfo> = children.iter().copied().filter(|o| o.kind == kind).collect();
+            if all.is_empty() {
+                continue;
+            }
+            // The keys first.
+            all.sort_by_key(|o| (!o.automatic, o.name.to_lowercase()));
+            let expanded = found || !s.closed.contains(&(table.to_string(), kind));
+            self.folder(Node::Below(id.into(), table.into(), kind), kind, all.len(), level, expanded);
+            for o in all.into_iter().filter(|_| expanded) {
+                let row = TreeRow {
+                    icon: if o.automatic { "key" } else { kind.word() }.into(),
+                    text: o.name.as_str().into(),
+                    detail: o.detail.as_str().into(),
                     level: level + 1,
                     ..Default::default()
                 };
@@ -173,7 +242,9 @@ pub fn select(a: &mut App, index: i32) {
             Node::Conn(id) if id.contains('/') => "server-database",
             Node::Conn(_) if info.kind.is_server() => "server",
             Node::Conn(_) => "database",
-            Node::Group(..) | Node::Info(_) => "folder",
+            Node::Group(..) | Node::Below(..) | Node::Info(_) => "folder",
+            // Goes only together with its key.
+            Node::Object(_, o) if o.automatic => "key",
             Node::Object(_, o) => o.kind.word(),
         }
         .into(),
@@ -195,6 +266,18 @@ pub fn toggle(a: &mut App, index: i32) {
         Node::Conn(_) => conn.expanded = !conn.expanded,
         Node::Group(_, kind) if conn.groups.contains(&kind) => drop(conn.groups.remove(&kind)),
         Node::Group(_, kind) => drop(conn.groups.insert(kind)),
+        Node::Below(_, table, kind) => {
+            let folder = (table, kind);
+            if !conn.closed.remove(&folder) {
+                conn.closed.insert(folder);
+            }
+        }
+        Node::Object(_, o) if o.kind.has_rows() => {
+            let name = o.full_name();
+            if !conn.tables.remove(&name) {
+                conn.tables.insert(name);
+            }
+        }
         _ => {}
     }
     show(a);

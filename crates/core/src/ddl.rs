@@ -199,7 +199,13 @@ mod tests {
             create_index(k, "i", "t", &["a".into(), "b".into()], true).unwrap(),
             "CREATE UNIQUE INDEX [i] ON [t] ([a], [b])"
         );
-        let o = |kind, name: &str| ObjectInfo { kind, schema: None, name: name.into(), parent: "dbo.t".into() };
+        let o = |kind, name: &str| ObjectInfo {
+            kind,
+            schema: None,
+            name: name.into(),
+            parent: "dbo.t".into(),
+            ..Default::default()
+        };
         assert_eq!(drop_object(k, &o(ObjectKind::View, "v")), "DROP VIEW [v]");
         assert_eq!(drop_object(DbKind::SqlServer, &o(ObjectKind::Index, "i")), "DROP INDEX [i] ON [dbo].[t]");
     }

@@ -363,7 +363,11 @@ fn drop_named(a: &mut App, i: i32, kind: ObjectKind) {
         _ => t.triggers.get(i).map(|x| x.0.clone()),
     };
     if let Some(name) = name {
-        drop(a, &conn, &ObjectInfo { kind, schema: t.schema.clone(), name, parent: t.full_name() });
+        drop(
+            a,
+            &conn,
+            &ObjectInfo { kind, schema: t.schema.clone(), name, parent: t.full_name(), ..Default::default() },
+        );
     }
 }
 

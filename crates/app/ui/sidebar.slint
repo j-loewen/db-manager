@@ -59,7 +59,9 @@ export component Sidebar inherits Rectangle {
                     touch := TouchArea {
                         changed has-hover => {
                             AppState.tree-tip-y = self.absolute-position.y + 28px;
-                            AppState.tree-tip = self.has-hover && row.error ? row.text : "";
+                            // What does not fit is shown in full.
+                            let cut = row.error || name.width < name.preferred-width || detail.width < detail.preferred-width;
+                            AppState.tree-tip = self.has-hover && cut ? row.text + (row.detail == "" ? "" : " · " + row.detail) : "";
                         }
                         double-clicked => { TreeState.activated(i); }
                         pointer-event(e) => {
@@ -96,7 +98,7 @@ export component Sidebar inherits Rectangle {
                             alignment: center;
                             Spinner { width: 14px; height: 14px; indeterminate: true; }
                         }
-                        Text {
+                        name := Text {
                             text: row.text;
                             color: row.error ? Theme.danger : row.dimmed ? Theme.text-secondary : Theme.text;
                             font-weight: row.level == 0 ? 600 : 400;
@@ -105,7 +107,7 @@ export component Sidebar inherits Rectangle {
                             horizontal-stretch: 0;
                             max-width: self.preferred-width;
                         }
-                        Text {
+                        detail := Text {
                             text: row.detail;
                             color: Theme.text-tertiary;
                             font-size: 11px;
@@ -136,7 +138,7 @@ export component Sidebar inherits Rectangle {
             if menu.rows: MenuItem { title: "New query with this " + menu.kind; activated => { TreeState.action("select"); } }
             if menu.rows: MenuItem { title: "Export …"; activated => { TreeState.action("export"); } }
             if menu.routine: MenuItem { title: "Open its SQL"; activated => { TreeState.action("definition"); } }
-            if menu.kind == "index" || menu.kind == "trigger": MenuItem { title: "Show structure of its table"; activated => { TreeState.action("structure"); } }
+            if menu.kind == "index" || menu.kind == "key" || menu.kind == "trigger": MenuItem { title: "Show structure of its table"; activated => { TreeState.action("structure"); } }
             if menu.conn && !TreeState.connected: MenuItem { title: "Connect"; activated => { TreeState.action("connect"); } }
             if menu.conn || menu.kind == "folder": MenuItem { title: "New query"; activated => { TreeState.action("query"); } }
             if (menu.conn || menu.kind == "folder") && menu.can-write && !TreeState.whole-server: MenuItem { title: "New table …"; activated => { TreeState.action("new-table"); } }
@@ -144,7 +146,7 @@ export component Sidebar inherits Rectangle {
             if menu.kind == "table" && menu.can-write: MenuSeparator { }
             if menu.kind == "table" && menu.can-write: MenuItem { title: "New index …"; activated => { TreeState.action("new-index"); } }
             if menu.kind == "table" && menu.can-write: MenuItem { title: "Rename …"; activated => { TreeState.action("rename"); } }
-            if !menu.conn && menu.kind != "folder" && menu.can-write: MenuItem { title: "Drop …"; activated => { TreeState.action("drop"); } }
+            if !menu.conn && menu.kind != "folder" && menu.kind != "key" && menu.can-write: MenuItem { title: "Drop …"; activated => { TreeState.action("drop"); } }
             MenuSeparator { }
             if menu.kind == "server": MenuItem { title: "Edit connection …"; activated => { TreeState.action("edit"); } }
             if menu.base: MenuItem { title: "Open read-only"; checkable: true; checked: TreeState.read-only; activated => { TreeState.action("read-only"); } }

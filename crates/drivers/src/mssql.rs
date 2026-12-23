@@ -363,14 +363,17 @@ impl Session for MssqlSession {
     async fn objects(&self) -> Result<Vec<ObjectInfo>> {
         let rows = self
             .read(
-                "SELECT o.type, SCHEMA_NAME(o.schema_id), o.name, SCHEMA_NAME(p.schema_id), p.name
+                "SELECT o.type, SCHEMA_NAME(o.schema_id), o.name, SCHEMA_NAME(p.schema_id), p.name, 0, NULL
                  FROM sys.objects o LEFT JOIN sys.objects p ON p.object_id = o.parent_object_id
                  WHERE o.is_ms_shipped = 0 AND o.type IN ('U', 'V', 'P', 'PC', 'FN', 'IF', 'TF', 'FS', 'FT', 'TR', 'TA')
                  UNION ALL
-                 SELECT 'I', NULL, i.name, SCHEMA_NAME(o.schema_id), o.name
+                 SELECT 'I', NULL, i.name, SCHEMA_NAME(o.schema_id), o.name,
+                 CASE WHEN i.is_primary_key = 1 OR i.is_unique_constraint = 1 THEN 1 ELSE 0 END,
+                 CONCAT_WS(', ', CASE WHEN i.is_primary_key = 1 THEN 'primary key' WHEN i.is_unique = 1 THEN 'unique' END,
+                 CASE WHEN i.type IN (1, 5) THEN 'clustered' END, CASE WHEN i.type IN (5, 6) THEN 'columnstore' END,
+                 CASE WHEN i.is_disabled = 1 THEN 'disabled' END)
                  FROM sys.indexes i JOIN sys.objects o ON o.object_id = i.object_id
-                 WHERE o.is_ms_shipped = 0 AND o.type IN ('U', 'V') AND i.type > 0
-                 AND i.is_primary_key = 0 AND i.is_unique_constraint = 0 AND i.is_hypothetical = 0
+                 WHERE o.is_ms_shipped = 0 AND o.type IN ('U', 'V') AND i.type > 0 AND i.is_hypothetical = 0
                  ORDER BY 2, 3",
                 &[],
                 true,
@@ -388,6 +391,8 @@ impl Session for MssqlSession {
             schema: opt(&r[1]),
             name: s(&r[2]),
             parent: opt(&r[4]).map(|p| full_name(opt(&r[3]).as_deref(), &p)).unwrap_or_default(),
+            automatic: r[5] == Value::Int(1),
+            detail: opt(&r[6]).unwrap_or_default(),
         };
         Ok(rows.iter().map(object).collect())
     }

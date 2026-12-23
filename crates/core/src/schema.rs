@@ -1,7 +1,8 @@
 use crate::value::Affinity;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum ObjectKind {
+    #[default]
     Table,
     View,
     Index,
@@ -49,7 +50,7 @@ impl ObjectKind {
 }
 
 /// An entry of the tree.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ObjectInfo {
     pub kind: ObjectKind,
     /// The schema, for databases that have them.
@@ -57,6 +58,10 @@ pub struct ObjectInfo {
     pub name: String,
     /// The table of an index or trigger, as a full name.
     pub parent: String,
+    /// An index that belongs to a key or UNIQUE and cannot be dropped alone.
+    pub automatic: bool,
+    /// What kind of index it is, such as "unique".
+    pub detail: String,
 }
 
 impl ObjectInfo {

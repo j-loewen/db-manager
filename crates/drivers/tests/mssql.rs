@@ -209,6 +209,11 @@ async fn the_described_table_can_be_made_again() {
     {
         assert!(mine.iter().any(|o| o.kind == kind && o.name == n), "{n}");
     }
+    let of_table: Vec<_> = mine.iter().filter(|o| o.kind == ObjectKind::Index && o.parent == name).collect();
+    assert_eq!(of_table.len(), t.indexes.len());
+    let find = |detail: &str| of_table.iter().find(|o| o.detail.starts_with(detail)).unwrap();
+    assert!(find("primary key").automatic);
+    assert_eq!((find("unique").name.as_str(), find("unique").automatic), ("ix", false));
     assert!(s.definition("st.p").await.unwrap().contains("CREATE PROCEDURE st.p"));
 
     // The same SQL makes the same table.

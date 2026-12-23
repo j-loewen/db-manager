@@ -177,7 +177,7 @@ impl Session for SqliteSession {
     async fn objects(&self) -> Result<Vec<ObjectInfo>> {
         self.call(|db, _| {
             db.prepare(
-                "SELECT type, name, tbl_name FROM sqlite_master WHERE name NOT LIKE 'sqlite\\_%' ESCAPE '\\'
+                "SELECT type, name, tbl_name, sql LIKE 'CREATE UNIQUE %' FROM sqlite_master WHERE name NOT LIKE 'sqlite\\_%' ESCAPE '\\'
                  ORDER BY name COLLATE NOCASE",
             )
             .and_then(|mut s| {
@@ -188,7 +188,9 @@ impl Session for SqliteSession {
                         "index" => ObjectKind::Index,
                         _ => ObjectKind::Trigger,
                     };
-                    Ok(ObjectInfo { kind, schema: None, name: r.get(1)?, parent: r.get(2)? })
+                    let unique = r.get::<_, Option<bool>>(3)?.unwrap_or_default();
+                    let detail = if unique { "unique" } else { "" }.to_string();
+                    Ok(ObjectInfo { kind, name: r.get(1)?, parent: r.get(2)?, detail, ..Default::default() })
                 })?
                 .collect()
             })
