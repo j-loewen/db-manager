@@ -1,0 +1,474 @@
+import { Palette } from "std-widgets.slint";
+
+export global Icons {
+    out property <image> check: @image-url("icons/check.svg");
+    out property <image> chevron-down: @image-url("icons/chevron-down.svg");
+    out property <image> chevron-right: @image-url("icons/chevron-right.svg");
+    out property <image> close: @image-url("icons/close.svg");
+    out property <image> copy: @image-url("icons/copy.svg");
+    out property <image> database: @image-url("icons/database.svg");
+    out property <image> download: @image-url("icons/download.svg");
+    out property <image> edit: @image-url("icons/edit.svg");
+    out property <image> filter: @image-url("icons/filter.svg");
+    out property <image> folder: @image-url("icons/folder.svg");
+    out property <image> format: @image-url("icons/format.svg");
+    out property <image> history: @image-url("icons/history.svg");
+    out property <image> index: @image-url("icons/index.svg");
+    out property <image> info: @image-url("icons/info.svg");
+    out property <image> key: @image-url("icons/key.svg");
+    out property <image> link: @image-url("icons/link.svg");
+    out property <image> lock: @image-url("icons/lock.svg");
+    out property <image> minimize: @image-url("icons/minimize.svg");
+    out property <image> more: @image-url("icons/more.svg");
+    out property <image> play: @image-url("icons/play.svg");
+    out property <image> plus: @image-url("icons/plus.svg");
+    out property <image> query: @image-url("icons/query.svg");
+    out property <image> refresh: @image-url("icons/refresh.svg");
+    out property <image> save: @image-url("icons/save.svg");
+    out property <image> search: @image-url("icons/search.svg");
+    out property <image> settings: @image-url("icons/settings.svg");
+    out property <image> star: @image-url("icons/star.svg");
+    out property <image> stop: @image-url("icons/stop.svg");
+    out property <image> structure: @image-url("icons/structure.svg");
+    out property <image> table: @image-url("icons/table.svg");
+    out property <image> trash: @image-url("icons/trash.svg");
+    out property <image> trigger: @image-url("icons/trigger.svg");
+    out property <image> undo: @image-url("icons/undo.svg");
+    out property <image> view: @image-url("icons/view.svg");
+    out property <image> warning: @image-url("icons/warning.svg");
+
+    /// By the name the Rust side uses.
+    public pure function named(name: string) -> image {
+        if (name == "database") { return database; }
+        else if (name == "table") { return table; }
+        else if (name == "view") { return view; }
+        else if (name == "index") { return index; }
+        else if (name == "trigger") { return trigger; }
+        else if (name == "query") { return query; }
+        else if (name == "structure") { return structure; }
+        else if (name == "folder") { return folder; }
+        else if (name == "history") { return history; }
+        else if (name == "star") { return star; }
+        return info;
+    }
+}
+
+/// Light: Fluent, as in App Manager. Dark: Visual Studio Code.
+export global Theme {
+    property <color> base: Palette.background;
+    out property <bool> dark: base.to-hsv().value < 0.5;
+    out property <brush> window: dark ? #181818 : Palette.background.darker(0.03);
+    out property <brush> surface: dark ? #1F1F1F : #FFFFFF;
+    /// Dialogs and menus.
+    out property <brush> panel: dark ? #252526 : Palette.background;
+    out property <brush> field: dark ? #313131 : #FFFFFF;
+    out property <brush> stroke: dark ? #2B2B2B : Palette.foreground.with-alpha(0.09);
+    out property <brush> grid-line: dark ? #2B2B2B : #ECECEC;
+    out property <brush> grid-header: dark ? #252526 : #F5F5F5;
+    out property <brush> field-stroke: dark ? #3C3C3C : Palette.foreground.with-alpha(0.2);
+    out property <brush> hover: dark ? #2A2D2E : Palette.foreground.with-alpha(0.05);
+    out property <brush> pressed: dark ? #37373D : Palette.foreground.with-alpha(0.09);
+    out property <brush> selected: dark ? #37373D : Palette.foreground.with-alpha(0.07);
+    out property <brush> selection: dark ? #264F78 : #ADD6FF;
+    out property <brush> text: dark ? #CCCCCC : Palette.foreground;
+    out property <brush> text-secondary: dark ? #9D9D9D : Palette.foreground.with-alpha(0.62);
+    out property <brush> text-tertiary: dark ? #6E7681 : Palette.foreground.with-alpha(0.45);
+    out property <brush> accent: dark ? #0078D4 : Palette.accent-background;
+    out property <brush> accent-text: dark ? #FFFFFF : Palette.accent-foreground;
+    /// Accent as text or icon on the window.
+    out property <brush> accent-fg: dark ? #4DAAFC : Palette.accent-background;
+    out property <color> danger: dark ? #F85149 : #C42B1C;
+    out property <color> success: dark ? #3FB950 : #0F7B0F;
+    out property <color> warning: dark ? #CCA700 : #9D5D00;
+    out property <brush> row-changed: dark ? #3B3210 : #FFF6D6;
+    out property <brush> cell-changed: dark ? #5E4D0C : #FFE28A;
+    out property <brush> row-new: dark ? #1B3A24 : #E2F5E4;
+    out property <brush> row-deleted: dark ? #45201F : #FBE3E1;
+    out property <brush> row-conflict: dark ? #7A2320 : #F5B5AF;
+    out property <length> radius: 8px;
+    out property <string> mono: "Consolas";
+
+    /// 0 other, 1 keyword, 2 function, 3 type, 4 text, 5 number, 6 comment, 7 name, 8 parameter
+    public pure function code(kind: int) -> color {
+        if (kind == 1) { return dark ? #569CD6 : #0000FF; }
+        if (kind == 2) { return dark ? #DCDCAA : #795E26; }
+        if (kind == 3) { return dark ? #4EC9B0 : #267F99; }
+        if (kind == 4) { return dark ? #CE9178 : #A31515; }
+        if (kind == 5) { return dark ? #B5CEA8 : #098658; }
+        if (kind == 6) { return dark ? #6A9955 : #008000; }
+        if (kind == 7) { return dark ? #9CDCFE : #001080; }
+        if (kind == 8) { return dark ? #C586C0 : #AF00DB; }
+        return dark ? #D4D4D4 : #1F1F1F;
+    }
+}
+
+export struct TreeRow {
+    /// database, folder, table, view, index, trigger, info
+    icon: string,
+    text: string,
+    detail: string,
+    level: int,
+    expandable: bool,
+    expanded: bool,
+    busy: bool,
+    error: bool,
+    dimmed: bool,
+}
+
+export global TreeState {
+    in property <[TreeRow]> rows;
+    in-out property <string> filter;
+    in-out property <int> selected: -1;
+    /// What the selected row can do, for its menu.
+    in property <string> kind;
+    in property <bool> read-only;
+    in property <bool> connected;
+    callback filter-changed();
+    callback clicked(int);
+    callback activated(int);
+    callback toggled(int);
+    /// open, structure, query, select, export, rename, drop, copy, connect, disconnect, remove, read-only, reload, new-table, new-index
+    callback action(string);
+}
+
+export struct TabItem {
+    id: int,
+    title: string,
+    icon: string,
+    detail: string,
+    dirty: bool,
+}
+
+export global AppState {
+    in property <[TabItem]> tabs;
+    in property <int> active: -1;
+    /// rows, query, structure; empty: no tab.
+    in property <string> page;
+    in-out property <bool> settings-open;
+    in property <string> status;
+    in property <string> status-right;
+    in property <string> notice;
+    in property <bool> notice-error;
+    in property <string> version;
+    in-out property <length> sidebar-width: 250px;
+    callback open-file();
+    callback new-database();
+    callback new-query();
+    callback activate-tab(int);
+    callback close-tab(int);
+    callback close-others(int);
+    callback dismiss-notice();
+    /// Keys nothing else used; true when it did something.
+    callback key(string, bool, bool, bool) -> bool;
+}
+
+export struct GridCol {
+    /// Column number in the table.
+    index: int,
+    title: string,
+    detail: string,
+    x: length,
+    width: length,
+    /// 0 no, 1 ascending, 2 descending
+    sort: int,
+    key: bool,
+    filter: string,
+}
+
+export struct GridCell {
+    x: length,
+    width: length,
+    text: string,
+    /// 0 text, 1 number, 2 NULL, 3 BLOB, 4 default of a new row
+    kind: int,
+    changed: bool,
+    selected: bool,
+}
+
+export struct GridRow {
+    number: string,
+    /// 0 as in the database, 1 changed, 2 deleted, 3 new, 4 conflict
+    state: int,
+    selected: bool,
+    cells: [GridCell],
+}
+
+export global GridState {
+    in property <[GridCol]> cols;
+    in property <[GridRow]> rows;
+    in property <length> number-width: 50px;
+    in property <int> total;
+    in property <int> first;
+    in property <int> page-rows: 1;
+    in property <length> scroll-x;
+    in property <length> content-width;
+    in property <bool> filters;
+    in property <bool> sortable;
+    in property <string> message;
+    in property <bool> message-error;
+    in property <bool> loading;
+    // The cell the keyboard is on.
+    in property <bool> cursor-visible;
+    in property <length> cursor-x;
+    in property <length> cursor-y;
+    in property <length> cursor-width;
+    // Editing it.
+    in property <bool> editing;
+    in-out property <string> edit-text;
+    /// Select the old text when editing starts.
+    in property <bool> edit-select;
+    in property <bool> editable;
+    in property <bool> row-changed;
+    in property <int> focus-request;
+
+    callback resized(length, length);
+    callback scroll-rows(int);
+    callback scroll-to(int);
+    callback scroll-left(length);
+    /// down, move, up, right, double; position in the cell area
+    callback pointer(string, length, length, bool, bool);
+    callback number-pointer(length, bool, bool);
+    callback key(string, bool, bool, bool) -> bool;
+    callback sort(int);
+    callback resize-column(int, length);
+    callback fit-column(int);
+    callback filter-edited(int, string);
+    /// 0 stay, 1 down, 2 right, 3 left
+    callback commit(int);
+    callback cancel-edit();
+    /// edit, dialog, null, copy, copy-headers, add, duplicate, delete, revert, filter-value
+    callback action(string);
+}
+
+export struct CodeSpan {
+    x: int,
+    text: string,
+    kind: int,
+}
+
+export struct CodeLine {
+    number: string,
+    spans: [CodeSpan],
+}
+
+/// A selected part of a visible line, in columns.
+export struct CodeMark {
+    line: int,
+    x: int,
+    width: int,
+}
+
+export global EditorState {
+    in property <[CodeLine]> lines;
+    in property <[CodeMark]> marks;
+    /// Visible line of the cursor, or -1.
+    in property <int> cursor-line: -1;
+    in property <int> cursor-column;
+    in property <int> first-line;
+    in property <int> line-count: 1;
+    in property <int> page-lines: 1;
+    in property <int> first-column;
+    in property <int> column-count: 1;
+    in property <int> page-columns: 1;
+    in property <int> gutter: 4;
+    in property <int> error-line: -1;
+    in property <length> font-size: 14px;
+    in property <int> focus-request;
+    in property <bool> has-selection;
+    in property <bool> can-undo;
+    /// Cell width, line height, area.
+    callback resized(length, length, length, length);
+    callback scroll(int, int);
+    callback scroll-to(int, int);
+    callback pointer(string, float, int, bool);
+    callback key(string, bool, bool, bool) -> bool;
+    /// cut, copy, paste, all, undo, redo, comment, format, minimize, run
+    callback action(string);
+}
+
+export struct ResultTab {
+    title: string,
+    error: bool,
+}
+
+export global QueryState {
+    in property <[ResultTab]> results;
+    in property <int> active;
+    in property <bool> running;
+    in property <bool> in-transaction;
+    /// Shown instead of a grid.
+    in property <string> message;
+    in property <bool> message-error;
+    in property <string> note;
+    in property <bool> can-add-semicolons;
+    in property <[string]> connections;
+    in property <int> connection;
+    in-out property <float> split: 0.45;
+    callback run();
+    callback stop();
+    callback format();
+    callback minimize();
+    callback history();
+    callback save();
+    callback activate(int);
+    callback export();
+    callback add-semicolons();
+    callback connection-picked(int);
+}
+
+export global TableState {
+    in property <int> changes;
+    in property <bool> saving;
+    in property <string> read-only;
+    in property <bool> is-table;
+    callback save();
+    callback discard();
+    callback preview();
+    callback refresh();
+    callback toggle-filters();
+    callback add-row();
+    callback delete-rows();
+    callback export();
+    callback structure();
+}
+
+export struct StructureColumn {
+    name: string,
+    type: string,
+    key: string,
+    nullable: bool,
+    default: string,
+    note: string,
+}
+
+export struct StructureItem {
+    name: string,
+    detail: string,
+    can-drop: bool,
+}
+
+export global StructureState {
+    in property <[StructureColumn]> columns;
+    in property <[StructureItem]> indexes;
+    in property <[StructureItem]> keys;
+    in property <[StructureItem]> triggers;
+    in property <[CodeLine]> sql;
+    in property <int> sql-columns;
+    in property <bool> editable;
+    in property <bool> is-table;
+    in property <string> error;
+    callback open-rows();
+    callback refresh();
+    callback add-column();
+    callback rename-column(int);
+    callback drop-column(int);
+    callback add-index();
+    callback drop-index(int);
+    callback drop-trigger(int);
+    callback copy-sql();
+}
+
+export struct NewColumn {
+    name: string,
+    type: string,
+    key: bool,
+    not-null: bool,
+    unique: bool,
+    default: string,
+}
+
+export struct PickItem {
+    name: string,
+    checked: bool,
+}
+
+export struct QueryItem {
+    title: string,
+    detail: string,
+    error: bool,
+}
+
+/// One dialog at a time.
+export global DialogState {
+    /// confirm, prompt, code, cell, table, index, queries; empty: none.
+    in-out property <string> open;
+    in-out property <string> title;
+    in-out property <string> text;
+    in-out property <string> action;
+    in-out property <string> other-action;
+    in-out property <bool> danger;
+    in-out property <string> error;
+    in-out property <bool> busy;
+    in-out property <[CodeLine]> code;
+    in-out property <int> code-columns;
+    // prompt, table, index
+    in-out property <string> name;
+    // cell
+    in-out property <string> value;
+    in-out property <bool> is-null;
+    in-out property <bool> is-blob;
+    in-out property <bool> read-only;
+    // table; one column without name: "Add column"
+    in-out property <[NewColumn]> columns;
+    in-out property <bool> single-column;
+    in-out property <[string]> types;
+    // index
+    in-out property <[PickItem]> picks;
+    in-out property <bool> unique;
+    // queries
+    in-out property <[QueryItem]> queries;
+    in-out property <int> query-tab;
+    in-out property <int> query-selected: -1;
+    in-out property <string> search;
+    callback accept();
+    callback other();
+    callback cancel();
+    /// Something was typed that the preview depends on.
+    callback edited();
+    callback add-column();
+    callback remove-column(int);
+    callback set-null();
+    callback load-file();
+    callback save-file();
+    callback search-changed();
+    callback pick-query(int);
+    callback delete-query(int);
+    callback clear-history();
+}
+
+export global SettingsState {
+    in-out property <int> tab;
+    in-out property <int> theme;
+    in-out property <string> result-limit;
+    in-out property <bool> confirm-dangerous;
+    in-out property <bool> restore-tabs;
+    in-out property <int> font-size: 14;
+    in-out property <bool> csv-semicolon;
+    in property <string> data-folder;
+    // SQL format, by the order of the choices in Rust.
+    in-out property <int> indent;
+    in-out property <int> clauses;
+    in-out property <bool> set-own-line;
+    in-out property <int> columns;
+    in-out property <int> insert-rows;
+    in-out property <int> commas;
+    in-out property <int> joins;
+    in-out property <int> on;
+    in-out property <bool> on-brackets;
+    in-out property <int> logic;
+    in-out property <int> arguments;
+    in-out property <int> max-width;
+    in-out property <int> quotes;
+    in-out property <int> names;
+    in-out property <int> keywords;
+    in-out property <int> functions;
+    in-out property <bool> space-operators;
+    in-out property <bool> space-commas;
+    in-out property <bool> space-brackets;
+    in-out property <int> blank-lines;
+    in-out property <bool> add-semicolons;
+    in property <[CodeLine]> preview;
+    in property <int> preview-columns;
+    callback changed();
+    callback reset-format();
+}

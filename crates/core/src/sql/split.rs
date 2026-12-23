@@ -42,14 +42,14 @@ pub fn statements(sql: &str, code: &[Token], loose: bool) -> Vec<Piece> {
     let mut needs_rows = false;
     // Inside a trigger: open BEGIN and CASE blocks; None before BEGIN.
     let mut blocks: Option<usize> = None;
-    for i in 0..code.len() {
-        match code[i].kind {
+    for (i, token) in code.iter().enumerate() {
+        match token.kind {
             TokenKind::Open => depth += 1,
             TokenKind::Close => depth = depth.saturating_sub(1),
             _ => {}
         }
         if i == start {
-            depth = usize::from(code[i].kind == TokenKind::Open);
+            depth = usize::from(token.kind == TokenKind::Open);
             blocks = None;
             verb = first_verb(&word, i);
             let w = word(i);
@@ -62,7 +62,7 @@ pub fn statements(sql: &str, code: &[Token], loose: bool) -> Vec<Piece> {
                 "END" => blocks = blocks.map(|b| b.saturating_sub(1)),
                 _ => {}
             }
-        } else if loose && depth == 0 && code[i].kind == TokenKind::Word && kind(i - 1) != Some(TokenKind::Dot) {
+        } else if loose && depth == 0 && token.kind == TokenKind::Word && kind(i - 1) != Some(TokenKind::Dot) {
             let (w, prev, next) = (word(i), word(i - 1), word(i + 1));
             let main = matches!(w.as_str(), "SELECT" | "INSERT" | "UPDATE" | "DELETE" | "REPLACE" | "VALUES");
             if waiting && main && !matches!(kind(i - 1), Some(TokenKind::Comma)) {
@@ -81,7 +81,7 @@ pub fn statements(sql: &str, code: &[Token], loose: bool) -> Vec<Piece> {
                 needs_rows = w == "INSERT" || w == "REPLACE";
             }
         }
-        if code[i].kind == TokenKind::Semicolon && (verb != Verb::CreateTrigger || blocks.is_none_or(|b| b == 0)) {
+        if token.kind == TokenKind::Semicolon && (verb != Verb::CreateTrigger || blocks.is_none_or(|b| b == 0)) {
             out.push(Piece { range: start..i + 1, verb });
             start = i + 1;
         }
@@ -203,6 +203,23 @@ fn warning(sql: &str, tokens: &[Token], verb: Verb) -> Option<Warning> {
     main.filter(|m| !m.is_empty() && !has_where).map(Warning::NoWhere)
 }
 
+/// The script with a semicolon after every statement that has none.
+pub fn add_semicolons(sql: &str, kind: DbKind) -> String {
+    let code: Vec<Token> = tokenize(sql, kind).into_iter().filter(Token::is_code).collect();
+    let mut out = String::with_capacity(sql.len() + 8);
+    let mut done = 0;
+    for p in statements(sql, &code, true) {
+        let last = &code[p.range.end - 1];
+        out.push_str(&sql[done..last.end]);
+        if last.kind != TokenKind::Semicolon {
+            out.push(';');
+        }
+        done = last.end;
+    }
+    out.push_str(&sql[done..]);
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -245,6 +262,13 @@ mod tests {
             assert_eq!(loose(one), vec![one]);
         }
         assert!(script("SELECT 1 SELECT 2", DbKind::Sqlite)[0].joined);
+    }
+
+    #[test]
+    fn semicolons_added() {
+        let add = |s| add_semicolons(s, DbKind::Sqlite);
+        assert_eq!(add("SELECT 1 -- a\nSELECT 2;\nDELETE FROM t\n"), "SELECT 1; -- a\nSELECT 2;\nDELETE FROM t;\n");
+        assert_eq!(add(" "), " ");
     }
 
     #[test]

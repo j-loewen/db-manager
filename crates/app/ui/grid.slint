@@ -1,0 +1,369 @@
+import { Spinner } from "std-widgets.slint";
+import { GridState, Icons, Theme } from "globals.slint";
+import { Bar } from "controls.slint";
+
+/// Rows and columns. Rust sends only what is visible, with positions, so
+/// the size of the table does not matter here.
+export component GridView inherits Rectangle {
+    background: Theme.surface;
+    clip: true;
+    property <length> row-height: 25px;
+    property <length> header-height: 28px;
+    property <length> filter-height: GridState.filters ? 30px : 0px;
+    property <length> top: header-height + filter-height;
+    property <length> side: GridState.number-width;
+
+    function report() {
+        GridState.resized(self.width - side - 2px, self.height - top);
+    }
+    init => { report(); }
+    property <length> size-sum: self.width + self.height * 7 + top * 3 + side * 5;
+    changed size-sum => { report(); }
+    property <int> focus-request: GridState.focus-request;
+    changed focus-request => { keys.focus(); }
+
+    keys := FocusScope {
+        key-pressed(event) => {
+            GridState.key(event.text, event.modifiers.control, event.modifiers.shift, event.modifiers.alt) ? accept : reject
+        }
+    }
+
+    // --- Cells ---
+    Rectangle {
+        x: side;
+        y: top;
+        width: root.width - side;
+        height: root.height - top;
+        clip: true;
+        for row[r] in GridState.rows: Rectangle {
+            x: 0;
+            y: r * row-height;
+            width: min(parent.width, GridState.content-width - GridState.scroll-x);
+            height: row-height;
+            background: row.state == 4 ? Theme.row-conflict : row.state == 3 ? Theme.row-new : row.state == 2 ? Theme.row-deleted : row.state == 1 ? Theme.row-changed : transparent;
+            for cell in row.cells: Rectangle {
+                x: cell.x;
+                width: cell.width;
+                height: 100%;
+                background: cell.selected ? Theme.selection : cell.changed ? Theme.cell-changed : transparent;
+                clip: true;
+                Text {
+                    x: 7px;
+                    width: parent.width - 13px;
+                    height: 100%;
+                    vertical-alignment: center;
+                    horizontal-alignment: cell.kind == 1 ? TextHorizontalAlignment.right : TextHorizontalAlignment.left;
+                    text: cell.text;
+                    overflow: elide;
+                    wrap: no-wrap;
+                    font-italic: cell.kind >= 2;
+                    color: cell.kind >= 2 ? Theme.text-tertiary : row.state == 2 ? Theme.text-secondary : Theme.text;
+                }
+                if row.state == 2 && cell.kind != 4: Rectangle {
+                    x: 7px;
+                    width: parent.width - 14px;
+                    height: 1px;
+                    background: Theme.danger.with-alpha(0.6);
+                }
+            }
+            Rectangle {
+                y: parent.height - 1px;
+                height: 1px;
+                background: Theme.grid-line;
+            }
+        }
+        for col in GridState.cols: Rectangle {
+            x: col.x + col.width - 1px;
+            y: 0;
+            width: 1px;
+            height: min(parent.height, GridState.rows.length * row-height);
+            background: Theme.grid-line;
+        }
+        if GridState.cursor-visible: Rectangle {
+            x: GridState.cursor-x - 1px;
+            y: GridState.cursor-y - 1px;
+            width: GridState.cursor-width + 1px;
+            height: row-height + 1px;
+            border-width: keys.has-focus ? 2px : 1px;
+            border-color: Theme.accent-fg;
+        }
+        cells-touch := TouchArea {
+            pointer-event(e) => {
+                if (e.kind == PointerEventKind.down) {
+                    GridState.pointer(e.button == PointerEventButton.right ? "right" : "down", self.mouse-x, self.mouse-y, e.modifiers.shift, e.modifiers.control);
+                    keys.focus();
+                    if (e.button == PointerEventButton.right) {
+                        menu.show({ x: self.mouse-x + side, y: self.mouse-y + top });
+                    }
+                }
+            }
+            double-clicked => { GridState.pointer("double", self.mouse-x, self.mouse-y, false, false); }
+            moved => { GridState.pointer("move", self.mouse-x, self.mouse-y, true, false); }
+            scroll-event(e) => {
+                if (e.modifiers.shift) {
+                    GridState.scroll-left(GridState.scroll-x - e.delta-y - e.delta-x);
+                } else {
+                    if (e.delta-x != 0) { GridState.scroll-left(GridState.scroll-x - e.delta-x); }
+                    // Three rows for each notch of the wheel.
+                    if (e.delta-y != 0) { GridState.scroll-rows(e.delta-y < 0 ? max(1, round(-e.delta-y / 20px)) : min(-1, -round(e.delta-y / 20px))); }
+                }
+                accept
+            }
+        }
+        if GridState.editing: Rectangle {
+            x: GridState.cursor-x - 1px;
+            y: GridState.cursor-y - 1px;
+            width: max(GridState.cursor-width + 1px, min(input.preferred-width + 20px, parent.width - self.x));
+            height: row-height + 1px;
+            background: Theme.field;
+            border-width: 2px;
+            border-color: Theme.accent-fg;
+            clip: true;
+            input := TextInput {
+                x: 8px + min(0px, parent.width - 16px - self.preferred-width);
+                width: max(parent.width - 14px, self.preferred-width + 2px);
+                height: 100%;
+                vertical-alignment: center;
+                single-line: true;
+                text <=> GridState.edit-text;
+                color: Theme.text;
+                selection-background-color: Theme.selection;
+                selection-foreground-color: Theme.text;
+                init => {
+                    self.focus();
+                    if (GridState.edit-select) {
+                        self.select-all();
+                    } else {
+                        self.set-selection-offsets(10000000, 10000000);
+                    }
+                }
+                key-pressed(event) => {
+                    if (event.text == Key.Return) { GridState.commit(1); return accept; }
+                    if (event.text == Key.Tab) { GridState.commit(2); return accept; }
+                    if (event.text == Key.Backtab) { GridState.commit(3); return accept; }
+                    if (event.text == Key.Escape) { GridState.cancel-edit(); return accept; }
+                    if (event.modifiers.control && event.text == "s") {
+                        GridState.commit(0);
+                        return reject;
+                    }
+                    reject
+                }
+            }
+        }
+    }
+
+    // --- Row numbers ---
+    Rectangle {
+        x: 0;
+        y: top;
+        width: side;
+        height: root.height - top;
+        background: Theme.grid-header;
+        clip: true;
+        for row[r] in GridState.rows: Rectangle {
+            y: r * row-height;
+            height: row-height;
+            background: row.selected ? Theme.selected : transparent;
+            Text {
+                x: 4px;
+                width: parent.width - 12px;
+                height: 100%;
+                horizontal-alignment: right;
+                vertical-alignment: center;
+                text: row.number;
+                font-size: 11px;
+                color: row.state == 4 ? Theme.danger : row.state > 0 ? Theme.text : Theme.text-tertiary;
+            }
+            Rectangle { y: parent.height - 1px; height: 1px; background: Theme.grid-line; }
+        }
+        TouchArea {
+            pointer-event(e) => {
+                if (e.kind == PointerEventKind.down) {
+                    GridState.number-pointer(self.mouse-y, e.modifiers.shift, e.button == PointerEventButton.right);
+                    keys.focus();
+                    if (e.button == PointerEventButton.right) {
+                        menu.show({ x: self.mouse-x, y: self.mouse-y + top });
+                    }
+                }
+            }
+            moved => { GridState.number-pointer(self.mouse-y, true, false); }
+        }
+        Rectangle { x: parent.width - 1px; width: 1px; background: Theme.stroke; }
+    }
+
+    // --- Headers and filters ---
+    Rectangle {
+        x: 0;
+        y: 0;
+        height: top;
+        background: Theme.grid-header;
+        clip: true;
+        Rectangle {
+            x: side;
+            width: root.width - side;
+            clip: true;
+            for col in GridState.cols: Rectangle {
+                x: col.x;
+                width: col.width;
+                clip: true;
+                head := Rectangle {
+                    x: 0;
+                    y: 0;
+                    height: header-height;
+                    background: head-touch.has-hover && GridState.sortable ? Theme.hover : transparent;
+                    HorizontalLayout {
+                        padding-left: 7px;
+                        padding-right: 7px;
+                        spacing: 5px;
+                        if col.key: Image { source: Icons.key; width: 12px; colorize: Theme.warning; }
+                        Text {
+                            text: col.title;
+                            font-weight: 600;
+                            color: Theme.text;
+                            vertical-alignment: center;
+                            overflow: elide;
+                            horizontal-stretch: 0;
+                            max-width: self.preferred-width;
+                        }
+                        Text {
+                            text: col.detail;
+                            font-size: 11px;
+                            color: Theme.text-tertiary;
+                            vertical-alignment: center;
+                            overflow: elide;
+                            horizontal-stretch: 1;
+                            min-width: 0;
+                        }
+                        if col.sort > 0: Text {
+                            text: col.sort == 1 ? "▲" : "▼";
+                            font-size: 8px;
+                            color: Theme.accent-fg;
+                            vertical-alignment: center;
+                        }
+                    }
+                    head-touch := TouchArea {
+                        enabled: GridState.sortable;
+                        clicked => { GridState.sort(col.index); }
+                    }
+                }
+                if GridState.filters: Rectangle {
+                    x: 3px;
+                    y: header-height + 2px;
+                    width: parent.width - 7px;
+                    height: filter-height - 6px;
+                    border-radius: 3px;
+                    border-width: 1px;
+                    border-color: filter.has-focus || col.filter != "" ? Theme.accent-fg : Theme.field-stroke;
+                    background: Theme.field;
+                    clip: true;
+                    Text {
+                        x: 6px;
+                        visible: filter.text == "";
+                        text: "Filter";
+                        font-size: 11px;
+                        color: Theme.text-tertiary;
+                    }
+                    filter := TextInput {
+                        x: 6px;
+                        width: parent.width - 10px;
+                        height: 100%;
+                        vertical-alignment: center;
+                        single-line: true;
+                        color: Theme.text;
+                        selection-background-color: Theme.selection;
+                        selection-foreground-color: Theme.text;
+                        accessible-label: "Filter " + col.title;
+                        text: col.filter;
+                        property <string> outside: col.filter;
+                        changed outside => { if (self.text != self.outside) { self.text = self.outside; } }
+                        edited => { GridState.filter-edited(col.index, self.text); }
+                        key-pressed(event) => {
+                            if (event.text == Key.Escape) {
+                                self.text = "";
+                                GridState.filter-edited(col.index, "");
+                                keys.focus();
+                                return accept;
+                            }
+                            if (event.text == Key.Return || event.text == Key.DownArrow) {
+                                keys.focus();
+                                return accept;
+                            }
+                            reject
+                        }
+                    }
+                }
+                Rectangle { x: parent.width - 1px; width: 1px; background: Theme.stroke; }
+                TouchArea {
+                    x: parent.width - 6px;
+                    width: 6px;
+                    mouse-cursor: ew-resize;
+                    moved => {
+                        // mouse-x moves along with the edge being dragged.
+                        GridState.resize-column(col.index, col.width + self.mouse-x - self.pressed-x);
+                    }
+                    double-clicked => { GridState.fit-column(col.index); }
+                }
+            }
+        }
+        Rectangle { x: side - 1px; width: 1px; background: Theme.stroke; }
+        Rectangle { y: parent.height - 1px; height: 1px; background: Theme.stroke; }
+    }
+
+    if GridState.message != "" && !GridState.loading: Text {
+        y: top + 24px;
+        x: 24px;
+        width: parent.width - 48px;
+        horizontal-alignment: center;
+        wrap: word-wrap;
+        text: GridState.message;
+        color: GridState.message-error ? Theme.danger : Theme.text-secondary;
+    }
+    if GridState.loading: Spinner {
+        y: top + 24px;
+        width: 24px;
+        height: 24px;
+        indeterminate: true;
+    }
+
+    menu := ContextMenuArea {
+        x: 0;
+        y: 0;
+        width: 0;
+        height: 0;
+        Menu {
+            MenuItem { title: GridState.editable ? "Edit value" : "Show value"; activated => { GridState.action("dialog"); } }
+            if GridState.editable: MenuItem { title: "Set NULL"; activated => { GridState.action("null"); } }
+            MenuSeparator { }
+            MenuItem { title: "Copy"; activated => { GridState.action("copy"); } }
+            MenuItem { title: "Copy with column names"; activated => { GridState.action("copy-headers"); } }
+            if GridState.sortable: MenuItem { title: "Filter by this value"; activated => { GridState.action("filter-value"); } }
+            if GridState.editable: MenuSeparator { }
+            if GridState.editable: MenuItem { title: "New row"; activated => { GridState.action("add"); } }
+            if GridState.editable: MenuItem { title: "Duplicate row"; activated => { GridState.action("duplicate"); } }
+            if GridState.editable: MenuItem { title: "Delete selected rows"; activated => { GridState.action("delete"); } }
+            if GridState.editable: MenuItem { title: "Take back changes of these rows"; enabled: GridState.row-changed; activated => { GridState.action("revert"); } }
+        }
+    }
+
+    Bar {
+        x: parent.width - self.width;
+        y: top;
+        width: 12px;
+        height: parent.height - top;
+        value: GridState.first;
+        total: GridState.total;
+        page: GridState.page-rows;
+        moved(v) => { GridState.scroll-to(round(v)); }
+    }
+    Bar {
+        horizontal: true;
+        x: side;
+        y: parent.height - self.height;
+        width: parent.width - side - 12px;
+        height: 12px;
+        value: GridState.scroll-x / 1px;
+        total: GridState.content-width / 1px;
+        page: (parent.width - side - 14px) / 1px;
+        moved(v) => { GridState.scroll-left(v * 1px); }
+    }
+}

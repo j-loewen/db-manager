@@ -1,0 +1,153 @@
+import { ScrollView } from "std-widgets.slint";
+import { Icons, StructureItem, StructureState, Theme } from "globals.slint";
+import { Chip, CodeView, ToolButton } from "controls.slint";
+
+component Heading inherits HorizontalLayout {
+    in property <string> text;
+    in property <string> action;
+    in property <bool> has-action;
+    callback clicked();
+    height: 30px;
+    spacing: 10px;
+    alignment: start;
+    Text {
+        text: root.text;
+        font-size: 15px;
+        font-weight: 600;
+        color: Theme.text;
+        vertical-alignment: center;
+    }
+    if has-action: ToolButton {
+        text: action;
+        icon: Icons.plus;
+        clicked => { root.clicked(); }
+    }
+}
+
+component Cell inherits Text {
+    vertical-alignment: center;
+    overflow: elide;
+    color: Theme.text;
+}
+
+component Items inherits VerticalLayout {
+    in property <[StructureItem]> items;
+    in property <string> empty;
+    callback drop(int);
+    if items.length == 0: Text { text: empty; color: Theme.text-tertiary; height: 26px; vertical-alignment: center; }
+    for item[i] in items: Rectangle {
+        height: 28px;
+        border-radius: 4px;
+        background: hover.has-hover ? Theme.hover : transparent;
+        hover := TouchArea { }
+        HorizontalLayout {
+            padding-left: 8px;
+            spacing: 12px;
+            Cell { text: item.name; width: 260px; }
+            Cell { text: item.detail; color: Theme.text-secondary; horizontal-stretch: 1; min-width: 0; }
+            if item.can-drop: ToolButton { icon: Icons.trash; tooltip: "Drop"; clicked => { root.drop(i); } }
+        }
+    }
+}
+
+export component StructureView inherits Rectangle {
+    background: Theme.surface;
+    VerticalLayout {
+        Rectangle {
+            height: 38px;
+            z: 10;
+            HorizontalLayout {
+                padding-left: 8px;
+                padding-top: 5px;
+                padding-bottom: 5px;
+                spacing: 4px;
+                alignment: start;
+                ToolButton { icon: Icons.table; text: "Open data"; clicked => { StructureState.open-rows(); } }
+                ToolButton { icon: Icons.refresh; tooltip: "Reload (F5)"; clicked => { StructureState.refresh(); } }
+            }
+            Rectangle { y: parent.height - 1px; height: 1px; background: Theme.stroke; }
+        }
+        if StructureState.error != "": Text {
+            text: StructureState.error;
+            color: Theme.danger;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            wrap: word-wrap;
+        }
+        if StructureState.error == "": ScrollView {
+            VerticalLayout {
+                padding: 16px;
+                spacing: 6px;
+                alignment: start;
+                Heading {
+                    text: "Columns";
+                    action: "Add column";
+                    has-action: StructureState.editable;
+                    clicked => { StructureState.add-column(); }
+                }
+                HorizontalLayout {
+                    padding-left: 8px;
+                    spacing: 12px;
+                    height: 24px;
+                    Cell { text: "Name"; width: 220px; color: Theme.text-secondary; font-size: 11px; }
+                    Cell { text: "Type"; width: 150px; color: Theme.text-secondary; font-size: 11px; }
+                    Cell { text: "Key"; width: 50px; color: Theme.text-secondary; font-size: 11px; }
+                    Cell { text: "NULL allowed"; width: 80px; color: Theme.text-secondary; font-size: 11px; }
+                    Cell { text: "Default"; width: 170px; color: Theme.text-secondary; font-size: 11px; }
+                    Rectangle { }
+                }
+                for col[i] in StructureState.columns: Rectangle {
+                    height: 28px;
+                    border-radius: 4px;
+                    background: hover.has-hover ? Theme.hover : transparent;
+                    hover := TouchArea { }
+                    HorizontalLayout {
+                        padding-left: 8px;
+                        spacing: 12px;
+                        Cell { text: col.name; width: 220px; font-weight: col.key != "" ? 600 : 400; }
+                        Cell { text: col.type; width: 150px; color: Theme.code(3); }
+                        Cell { text: col.key; width: 50px; color: Theme.warning; }
+                        Cell { text: col.nullable ? "yes" : "no"; width: 80px; color: col.nullable ? Theme.text-secondary : Theme.text; }
+                        Cell { text: col.default; width: 170px; font-family: Theme.mono; }
+                        Cell { text: col.note; color: Theme.text-secondary; horizontal-stretch: 1; min-width: 0; }
+                        if StructureState.editable: ToolButton { icon: Icons.edit; tooltip: "Rename"; clicked => { StructureState.rename-column(i); } }
+                        if StructureState.editable: ToolButton { icon: Icons.trash; tooltip: "Drop"; clicked => { StructureState.drop-column(i); } }
+                    }
+                }
+                Rectangle { height: 10px; }
+                if StructureState.is-table: Heading {
+                    text: "Indexes";
+                    action: "New index";
+                    has-action: StructureState.editable;
+                    clicked => { StructureState.add-index(); }
+                }
+                if StructureState.is-table: Items {
+                    items: StructureState.indexes;
+                    empty: "No indexes";
+                    drop(i) => { StructureState.drop-index(i); }
+                }
+                if StructureState.is-table: Rectangle { height: 10px; }
+                if StructureState.is-table: Heading { text: "Foreign keys"; }
+                if StructureState.is-table: Items { items: StructureState.keys; empty: "No foreign keys"; }
+                if StructureState.triggers.length > 0: Rectangle { height: 10px; }
+                if StructureState.triggers.length > 0: Heading { text: "Triggers"; }
+                if StructureState.triggers.length > 0: Items {
+                    items: StructureState.triggers;
+                    drop(i) => { StructureState.drop-trigger(i); }
+                }
+                Rectangle { height: 10px; }
+                HorizontalLayout {
+                    alignment: start;
+                    spacing: 10px;
+                    Heading { text: "SQL"; }
+                    ToolButton { icon: Icons.copy; tooltip: "Copy"; clicked => { StructureState.copy-sql(); } }
+                }
+                CodeView {
+                    lines: StructureState.sql;
+                    columns: StructureState.sql-columns;
+                    height: min(520px, StructureState.sql.length * self.line-height + 26px);
+                }
+            }
+        }
+    }
+}

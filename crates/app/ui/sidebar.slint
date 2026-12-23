@@ -1,0 +1,150 @@
+import { ListView, Spinner } from "std-widgets.slint";
+import { Icons, Theme, TreeRow, TreeState } from "globals.slint";
+import { Field } from "controls.slint";
+
+export component Sidebar inherits Rectangle {
+    background: Theme.dark ? #181818 : Theme.window;
+    VerticalLayout {
+        padding: 8px;
+        padding-right: 4px;
+        spacing: 6px;
+        Field {
+            placeholder: "Find a table …";
+            icon: Icons.search;
+            show-icon: true;
+            clearable: true;
+            text <=> TreeState.filter;
+            edited => { TreeState.filter-changed(); }
+            escaped => { TreeState.filter = ""; TreeState.filter-changed(); }
+        }
+        keys := FocusScope {
+            vertical-stretch: 1;
+            key-pressed(event) => {
+                if (event.text == Key.DownArrow && TreeState.selected < TreeState.rows.length - 1) {
+                    TreeState.clicked(TreeState.selected + 1);
+                    return accept;
+                }
+                if (event.text == Key.UpArrow && TreeState.selected > 0) {
+                    TreeState.clicked(TreeState.selected - 1);
+                    return accept;
+                }
+                if (TreeState.selected < 0 || TreeState.selected >= TreeState.rows.length) {
+                    return reject;
+                }
+                if (event.text == Key.Return) {
+                    TreeState.activated(TreeState.selected);
+                    return accept;
+                }
+                if ((event.text == Key.RightArrow && !TreeState.rows[TreeState.selected].expanded) || (event.text == Key.LeftArrow && TreeState.rows[TreeState.selected].expanded)) {
+                    TreeState.toggled(TreeState.selected);
+                    return accept;
+                }
+                reject
+            }
+            if TreeState.rows.length == 0: Text {
+                x: 12px;
+                y: 12px;
+                width: parent.width - 24px;
+                wrap: word-wrap;
+                color: Theme.text-secondary;
+                text: TreeState.filter == "" ? "No databases yet. Open a file, or drop one here." : "Nothing found.";
+            }
+            list := ListView {
+                for row[i] in TreeState.rows: Rectangle {
+                    height: 25px;
+                    border-radius: 4px;
+                    background: i == TreeState.selected ? (Theme.dark && keys.has-focus ? #04395E : Theme.selected) : touch.has-hover ? Theme.hover : transparent;
+                    accessible-role: list-item;
+                    accessible-label: row.text;
+                    touch := TouchArea {
+                        clicked => {
+                            TreeState.clicked(i);
+                            keys.focus();
+                        }
+                        double-clicked => { TreeState.activated(i); }
+                        pointer-event(e) => {
+                            if (e.kind == PointerEventKind.down && e.button == PointerEventButton.right) {
+                                TreeState.clicked(i);
+                                keys.focus();
+                                menu.show({
+                                    x: self.absolute-position.x + self.mouse-x - menu.absolute-position.x,
+                                    y: self.absolute-position.y + self.mouse-y - menu.absolute-position.y,
+                                });
+                            }
+                        }
+                    }
+                    HorizontalLayout {
+                        padding-left: 4px + row.level * 14px;
+                        padding-right: 6px;
+                        spacing: 5px;
+                        Rectangle {
+                            width: 14px;
+                            if row.expandable: Image {
+                                source: row.expanded ? Icons.chevron-down : Icons.chevron-right;
+                                width: 12px;
+                                colorize: Theme.text-secondary;
+                            }
+                            if row.expandable: TouchArea { clicked => { TreeState.toggled(i); } }
+                        }
+                        if !row.busy && row.icon != "": Image {
+                            source: Icons.named(row.icon);
+                            width: 15px;
+                            colorize: row.error ? Theme.danger : row.icon == "database" && !row.dimmed ? Theme.accent-fg : Theme.text-secondary;
+                        }
+                        if row.busy: VerticalLayout {
+                            alignment: center;
+                            Spinner { width: 14px; height: 14px; indeterminate: true; }
+                        }
+                        Text {
+                            text: row.text;
+                            color: row.error ? Theme.danger : row.dimmed ? Theme.text-secondary : Theme.text;
+                            font-weight: row.level == 0 ? 600 : 400;
+                            vertical-alignment: center;
+                            overflow: elide;
+                            horizontal-stretch: 0;
+                            max-width: self.preferred-width;
+                        }
+                        Text {
+                            text: row.detail;
+                            color: Theme.text-tertiary;
+                            font-size: 11px;
+                            vertical-alignment: center;
+                            overflow: elide;
+                            horizontal-stretch: 1;
+                            min-width: 0;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    menu := ContextMenuArea {
+        x: 0;
+        y: 0;
+        width: 0;
+        height: 0;
+        property <string> kind: TreeState.kind;
+        property <bool> rows: kind == "table" || kind == "view";
+        property <bool> can-write: !TreeState.read-only;
+        Menu {
+            if menu.rows: MenuItem { title: "Open data"; activated => { TreeState.action("open"); } }
+            if menu.rows: MenuItem { title: "Structure"; activated => { TreeState.action("structure"); } }
+            if menu.rows: MenuItem { title: "New query with this " + menu.kind; activated => { TreeState.action("select"); } }
+            if menu.rows: MenuItem { title: "Export …"; activated => { TreeState.action("export"); } }
+            if menu.kind == "index" || menu.kind == "trigger": MenuItem { title: "Show structure of its table"; activated => { TreeState.action("structure"); } }
+            if menu.kind == "database" && !TreeState.connected: MenuItem { title: "Connect"; activated => { TreeState.action("connect"); } }
+            if menu.kind == "database" || menu.kind == "folder": MenuItem { title: "New query"; activated => { TreeState.action("query"); } }
+            if (menu.kind == "database" || menu.kind == "folder") && menu.can-write: MenuItem { title: "New table …"; activated => { TreeState.action("new-table"); } }
+            if menu.kind == "database" || menu.kind == "folder": MenuItem { title: "Reload"; activated => { TreeState.action("reload"); } }
+            if menu.kind == "table" && menu.can-write: MenuSeparator { }
+            if menu.kind == "table" && menu.can-write: MenuItem { title: "New index …"; activated => { TreeState.action("new-index"); } }
+            if menu.kind == "table" && menu.can-write: MenuItem { title: "Rename …"; activated => { TreeState.action("rename"); } }
+            if menu.kind != "database" && menu.kind != "folder" && menu.can-write: MenuItem { title: "Drop …"; activated => { TreeState.action("drop"); } }
+            MenuSeparator { }
+            if menu.kind == "database": MenuItem { title: "Open read-only"; checkable: true; checked: TreeState.read-only; activated => { TreeState.action("read-only"); } }
+            if menu.kind == "database" && TreeState.connected: MenuItem { title: "Disconnect"; activated => { TreeState.action("disconnect"); } }
+            MenuItem { title: menu.kind == "database" ? "Copy path" : "Copy name"; activated => { TreeState.action("copy"); } }
+            if menu.kind == "database": MenuItem { title: "Remove from list"; activated => { TreeState.action("remove"); } }
+        }
+    }
+}

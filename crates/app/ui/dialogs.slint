@@ -1,0 +1,349 @@
+import { CheckBox, ComboBox, ListView, ScrollView, Spinner, TextEdit } from "std-widgets.slint";
+import { DialogState, Icons, Theme } from "globals.slint";
+import { CodeView, Field, ToolButton } from "controls.slint";
+
+/// Dims the window, holds the content and the buttons.
+component Dialog inherits Rectangle {
+    in property <length> dialog-width: 460px;
+    in property <length> dialog-height: 0px;
+    in property <bool> can-accept: true;
+    /// Enter in this dialog accepts it.
+    in property <bool> enter: true;
+    in property <bool> closes-only;
+    /// The dialog has a field that takes the keyboard.
+    in property <bool> has-field;
+    background: #00000066;
+    TouchArea { scroll-event => { accept } }
+    keys := FocusScope {
+        init => { if (!root.has-field) { self.focus(); } }
+        key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                DialogState.cancel();
+                return accept;
+            }
+            if (event.text == Key.Return && root.enter && root.can-accept && !DialogState.busy) {
+                DialogState.accept();
+                return accept;
+            }
+            // Keys must not reach what is behind the dialog.
+            event.text == Key.Tab || event.text == Key.Backtab ? reject : accept
+        }
+        panel := Rectangle {
+            width: min(dialog-width, root.width - 40px);
+            height: dialog-height > 0px ? min(dialog-height, root.height - 40px) : min(content.preferred-height, root.height - 40px);
+            background: Theme.panel;
+            border-color: Theme.field-stroke;
+            border-width: 1px;
+            border-radius: Theme.radius;
+            drop-shadow-blur: 24px;
+            drop-shadow-color: #00000050;
+            drop-shadow-offset-y: 6px;
+            content := VerticalLayout {
+                padding: 18px;
+                spacing: 12px;
+                Text {
+                    text: DialogState.title;
+                    font-size: 16px;
+                    font-weight: 600;
+                    color: Theme.text;
+                    overflow: elide;
+                }
+                @children
+                if DialogState.error != "": Text {
+                    text: DialogState.error;
+                    color: Theme.danger;
+                    wrap: word-wrap;
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    if DialogState.busy: VerticalLayout { alignment: center; Spinner { width: 18px; height: 18px; indeterminate: true; } }
+                    Rectangle { horizontal-stretch: 1; }
+                    if DialogState.other-action != "": ToolButton {
+                        text: DialogState.other-action;
+                        show-icon: false;
+                        framed: true;
+                        enabled: !DialogState.busy;
+                        clicked => { DialogState.other(); }
+                    }
+                    ToolButton {
+                        text: root.closes-only ? "Close" : "Cancel";
+                        show-icon: false;
+                        framed: true;
+                        clicked => { DialogState.cancel(); }
+                    }
+                    if !root.closes-only: ToolButton {
+                        text: DialogState.action;
+                        show-icon: false;
+                        primary: !DialogState.danger;
+                        framed: true;
+                        danger: DialogState.danger;
+                        enabled: root.can-accept && !DialogState.busy;
+                        clicked => { DialogState.accept(); }
+                    }
+                }
+            }
+        }
+    }
+}
+
+component Label inherits Text {
+    color: Theme.text-secondary;
+    font-size: 11px;
+}
+
+component Preview inherits CodeView {
+    lines: DialogState.code;
+    columns: DialogState.code-columns;
+    min-height: 60px;
+}
+
+component ConfirmDialog inherits Dialog {
+    dialog-width: DialogState.code.length > 0 ? 620px : 460px;
+    Text { text: DialogState.text; color: Theme.text; wrap: word-wrap; }
+    if DialogState.code.length > 0: Preview {
+        height: min(260px, DialogState.code.length * self.line-height + 24px);
+    }
+}
+
+component CodeDialog inherits Dialog {
+    dialog-width: 860px;
+    dialog-height: 600px;
+    closes-only: DialogState.action == "";
+    if DialogState.text != "": Text { text: DialogState.text; color: Theme.text-secondary; wrap: word-wrap; }
+    Preview { vertical-stretch: 1; }
+}
+
+component PromptDialog inherits Dialog {
+    has-field: true;
+    can-accept: DialogState.name != "";
+    if DialogState.text != "": Text { text: DialogState.text; color: Theme.text-secondary; wrap: word-wrap; }
+    field := Field {
+        text <=> DialogState.name;
+        init => { self.focus(); self.select-all(); }
+        edited => { DialogState.edited(); }
+        accepted => { if (self.text != "") { DialogState.accept(); } }
+        escaped => { DialogState.cancel(); }
+    }
+    if DialogState.code.length > 0: Preview { }
+}
+
+component CellDialog inherits Dialog {
+    has-field: true;
+    dialog-width: 760px;
+    dialog-height: 560px;
+    enter: false;
+    closes-only: DialogState.read-only;
+    HorizontalLayout {
+        spacing: 6px;
+        Text { text: DialogState.text; color: Theme.text-secondary; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+        if !DialogState.read-only: ToolButton { text: "Set NULL"; show-icon: false; framed: true; clicked => { DialogState.set-null(); } }
+        if !DialogState.read-only: ToolButton { text: "Load file …"; show-icon: false; framed: true; clicked => { DialogState.load-file(); } }
+        ToolButton { text: "Save to file …"; show-icon: false; framed: true; clicked => { DialogState.save-file(); } }
+    }
+    Rectangle {
+        vertical-stretch: 1;
+        min-height: 80px;
+        edit := TextEdit {
+            x: 0;
+            y: 0;
+            width: 100%;
+            height: 100%;
+            text <=> DialogState.value;
+            read-only: DialogState.read-only || DialogState.is-blob;
+            wrap: word-wrap;
+            font-family: Theme.mono;
+            edited => { DialogState.is-null = false; DialogState.edited(); }
+            init => { self.focus(); }
+            key-pressed(event) => {
+                if (event.text == Key.Escape) { DialogState.cancel(); return accept; }
+                if (event.text == Key.Return && event.modifiers.control && !DialogState.read-only) { DialogState.accept(); return accept; }
+                reject
+            }
+        }
+        if DialogState.is-null: Text {
+            x: 14px;
+            y: 12px;
+            text: "NULL";
+            font-italic: true;
+            color: Theme.text-tertiary;
+        }
+    }
+}
+
+component TableDialog inherits Dialog {
+    has-field: true;
+    dialog-width: 880px;
+    dialog-height: DialogState.single-column ? 280px : 620px;
+    enter: false;
+    if !DialogState.single-column: VerticalLayout {
+        vertical-stretch: 0;
+        height: 48px;
+        spacing: 4px;
+        Label { text: "Table name"; }
+        Field { text <=> DialogState.name; init => { self.focus(); } edited => { DialogState.edited(); } escaped => { DialogState.cancel(); } }
+    }
+    VerticalLayout {
+        vertical-stretch: DialogState.single-column ? 0 : 1;
+        spacing: 4px;
+        HorizontalLayout {
+            spacing: 8px;
+            Label { text: "Column"; width: 210px; }
+            Label { text: "Type"; width: 140px; }
+            Label { text: DialogState.single-column ? "" : "Key"; width: 44px; }
+            Label { text: "Not NULL"; width: 60px; }
+            Label { text: DialogState.single-column ? "" : "Unique"; width: 52px; }
+            Label { text: "Default"; horizontal-stretch: 1; }
+        }
+        ScrollView {
+            vertical-stretch: 1;
+            min-height: 40px;
+            VerticalLayout {
+                spacing: 6px;
+                padding-right: 12px;
+                alignment: start;
+                for col[i] in DialogState.columns: HorizontalLayout {
+                    spacing: 8px;
+                    height: 32px;
+                    Field {
+                        width: 210px;
+                        text: col.name;
+                        init => { if (DialogState.single-column || i > 1) { self.focus(); } }
+                        edited(t) => { col.name = t; DialogState.edited(); }
+                        escaped => { DialogState.cancel(); }
+                    }
+                    ComboBox {
+                        width: 140px;
+                        model: DialogState.types;
+                        current-value: col.type;
+                        selected(t) => { col.type = t; DialogState.edited(); }
+                    }
+                    Rectangle { width: 44px; if !DialogState.single-column: CheckBox { x: 0; checked: col.key; toggled => { col.key = self.checked; DialogState.edited(); } } }
+                    Rectangle { width: 60px; CheckBox { x: 0; checked: col.not-null; toggled => { col.not-null = self.checked; DialogState.edited(); } } }
+                    Rectangle { width: 52px; if !DialogState.single-column: CheckBox { x: 0; checked: col.unique; toggled => { col.unique = self.checked; DialogState.edited(); } } }
+                    Field {
+                        horizontal-stretch: 1;
+                        text: col.default;
+                        placeholder: "none";
+                        edited(t) => { col.default = t; DialogState.edited(); }
+                        escaped => { DialogState.cancel(); }
+                    }
+                    if !DialogState.single-column: ToolButton {
+                        icon: Icons.trash;
+                        tooltip: "Remove";
+                        enabled: DialogState.columns.length > 1;
+                        clicked => { DialogState.remove-column(i); }
+                    }
+                }
+            }
+        }
+        if !DialogState.single-column: HorizontalLayout {
+            alignment: start;
+            ToolButton { text: "Add column"; icon: Icons.plus; clicked => { DialogState.add-column(); } }
+        }
+    }
+    Preview { height: DialogState.single-column ? 64px : 170px; }
+}
+
+component IndexDialog inherits Dialog {
+    has-field: true;
+    dialog-width: 560px;
+    dialog-height: 520px;
+    enter: false;
+    Label { text: "Index name"; }
+    Field { text <=> DialogState.name; init => { self.focus(); } edited => { DialogState.edited(); } escaped => { DialogState.cancel(); } }
+    CheckBox { text: "Unique: no two rows with the same values"; checked <=> DialogState.unique; toggled => { DialogState.edited(); } }
+    Label { text: "Columns, in the order you choose them"; }
+    ScrollView {
+        vertical-stretch: 1;
+        VerticalLayout {
+            alignment: start;
+            for pick in DialogState.picks: CheckBox {
+                height: 26px;
+                text: pick.name;
+                checked: pick.checked;
+                toggled => { pick.checked = self.checked; DialogState.edited(); }
+            }
+        }
+    }
+    Preview { height: 64px; }
+}
+
+component QueriesDialog inherits Dialog {
+    has-field: true;
+    dialog-width: 980px;
+    dialog-height: 620px;
+    can-accept: DialogState.query-selected >= 0;
+    HorizontalLayout {
+        spacing: 6px;
+        ToolButton { text: "History"; icon: Icons.history; checked: DialogState.query-tab == 0; clicked => { DialogState.query-tab = 0; DialogState.search-changed(); } }
+        ToolButton { text: "Saved"; icon: Icons.star; checked: DialogState.query-tab == 1; clicked => { DialogState.query-tab = 1; DialogState.search-changed(); } }
+        Rectangle { horizontal-stretch: 1; }
+        Field {
+            width: 260px;
+            placeholder: "Search";
+            icon: Icons.search;
+            show-icon: true;
+            clearable: true;
+            text <=> DialogState.search;
+            init => { self.focus(); }
+            edited => { DialogState.search-changed(); }
+            escaped => { DialogState.cancel(); }
+            accepted => { if (DialogState.query-selected >= 0) { DialogState.accept(); } }
+        }
+        if DialogState.query-tab == 0: ToolButton { icon: Icons.trash; tooltip: "Clear the history of this database"; clicked => { DialogState.clear-history(); } }
+    }
+    HorizontalLayout {
+        vertical-stretch: 1;
+        spacing: 10px;
+        Rectangle {
+            width: 380px;
+            border-width: 1px;
+            border-color: Theme.stroke;
+            border-radius: 4px;
+            background: Theme.surface;
+            if DialogState.queries.length == 0: Text { text: DialogState.query-tab == 0 ? "No queries yet" : "No saved queries"; color: Theme.text-tertiary; }
+            ListView {
+                x: 3px;
+                y: 3px;
+                width: parent.width - 6px;
+                height: parent.height - 6px;
+                for q[i] in DialogState.queries: Rectangle {
+                    height: 46px;
+                    border-radius: 4px;
+                    background: i == DialogState.query-selected ? Theme.selected : touch.has-hover ? Theme.hover : transparent;
+                    touch := TouchArea {
+                        clicked => { DialogState.pick-query(i); }
+                        double-clicked => { DialogState.pick-query(i); DialogState.accept(); }
+                    }
+                    HorizontalLayout {
+                        padding-left: 8px;
+                        padding-right: 4px;
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            alignment: center;
+                            spacing: 2px;
+                            Text { text: q.title; color: Theme.text; overflow: elide; min-width: 0; font-family: DialogState.query-tab == 0 ? Theme.mono : ""; }
+                            Text { text: q.detail; color: q.error ? Theme.danger : Theme.text-tertiary; font-size: 11px; overflow: elide; min-width: 0; }
+                        }
+                        if DialogState.query-tab == 1: VerticalLayout {
+                            alignment: center;
+                            ToolButton { icon: Icons.trash; tooltip: "Delete"; clicked => { DialogState.delete-query(i); } }
+                        }
+                    }
+                }
+            }
+        }
+        Preview { horizontal-stretch: 1; }
+    }
+}
+
+export component Dialogs inherits Rectangle {
+    visible: DialogState.open != "";
+    if DialogState.open == "confirm": ConfirmDialog { }
+    if DialogState.open == "code": CodeDialog { }
+    if DialogState.open == "prompt": PromptDialog { }
+    if DialogState.open == "cell": CellDialog { }
+    if DialogState.open == "table": TableDialog { }
+    if DialogState.open == "index": IndexDialog { }
+    if DialogState.open == "queries": QueriesDialog { }
+}

@@ -72,7 +72,7 @@ impl Value {
                         break;
                     }
                     match c {
-                        '\n' => out.push('↵'),
+                        '\n' => out.push('¶'),
                         '\r' => {}
                         '\t' => out.push(' '),
                         c if c.is_control() => out.push('·'),
@@ -209,7 +209,7 @@ mod tests {
     fn display() {
         assert_eq!(Value::Real(1.0).to_text(), "1.0");
         assert_eq!(Value::Real(1e300).to_text().parse::<f64>().unwrap(), 1e300);
-        assert_eq!(Value::text("a\r\nb").to_cell(), "a↵b");
+        assert_eq!(Value::text("a\r\nb").to_cell(), "a¶b");
         assert_eq!(Value::Blob(vec![1, 255]).to_text(), "0x01FF");
         assert_eq!(Affinity::of_sqlite_type("VARCHAR(20)"), Affinity::Text);
         assert_eq!(Affinity::of_sqlite_type("DECIMAL(10,2)"), Affinity::Numeric);

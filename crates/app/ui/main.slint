@@ -1,1 +1,363 @@
-export component MainWindow inherits Window {}
+import { ComboBox, Palette, Spinner } from "std-widgets.slint";
+import { AppState, CodeLine, CodeMark, CodeSpan, DialogState, EditorState, GridCell, GridCol, GridRow, GridState, Icons, NewColumn, PickItem, QueryItem, QueryState, ResultTab, SettingsState, StructureColumn, StructureItem, StructureState, TabItem, TableState, Theme, TreeRow, TreeState } from "globals.slint";
+import { Chip, Separator, Splitter, ToolButton } from "controls.slint";
+import { Sidebar } from "sidebar.slint";
+import { SqlEditor } from "editor.slint";
+import { GridView } from "grid.slint";
+import { StructureView } from "structure.slint";
+import { SettingsPage } from "settings.slint";
+import { Dialogs } from "dialogs.slint";
+
+export { AppState, CodeLine, CodeMark, CodeSpan, DialogState, EditorState, GridCell, GridCol, GridRow, GridState, NewColumn, PickItem, QueryItem, QueryState, ResultTab, SettingsState, StructureColumn, StructureItem, StructureState, TabItem, TableState, TreeRow, TreeState }
+
+component TabBar inherits Rectangle {
+    height: 34px;
+    background: Theme.window;
+    Rectangle { y: parent.height - 1px; height: 1px; background: Theme.stroke; }
+    flick := Flickable {
+        content-width: max(self.width, tabs.preferred-width);
+        interactive: false;
+        tabs := HorizontalLayout {
+            alignment: start;
+            for tab[i] in AppState.tabs: Rectangle {
+                property <bool> active: i == AppState.active && !AppState.settings-open;
+                width: max(110px, min(230px, layout.preferred-width));
+                background: active ? Theme.surface : touch.has-hover ? Theme.hover : transparent;
+                accessible-role: AccessibleRole.tab;
+                accessible-label: tab.title;
+                touch := TouchArea {
+                    clicked => { AppState.activate-tab(i); }
+                    pointer-event(e) => {
+                        if (e.kind == PointerEventKind.down && e.button == PointerEventButton.middle) {
+                            AppState.close-tab(i);
+                        }
+                        if (e.kind == PointerEventKind.down && e.button == PointerEventButton.right) {
+                            tab-menu.show({ x: self.mouse-x, y: self.mouse-y });
+                        }
+                    }
+                }
+                if active: Rectangle { y: 0; height: 2px; background: Theme.accent; }
+                Rectangle { x: parent.width - 1px; width: 1px; background: Theme.stroke; }
+                if !active: Rectangle { y: parent.height - 1px; height: 1px; background: Theme.stroke; }
+                layout := HorizontalLayout {
+                    padding-left: 10px;
+                    padding-right: 6px;
+                    spacing: 7px;
+                    Image { source: Icons.named(tab.icon); width: 14px; colorize: active ? Theme.accent-fg : Theme.text-secondary; }
+                    Text {
+                        text: tab.title;
+                        color: active ? Theme.text : Theme.text-secondary;
+                        vertical-alignment: center;
+                        overflow: elide;
+                        horizontal-stretch: 1;
+                    }
+                    Rectangle {
+                        width: 20px;
+                        if tab.dirty && !close.has-hover: Rectangle { width: 8px; height: 8px; border-radius: 4px; background: Theme.text-secondary; }
+                        if close.has-hover: Rectangle { width: 20px; height: 20px; border-radius: 4px; background: Theme.pressed; }
+                        if (!tab.dirty && (active || touch.has-hover)) || close.has-hover: Image { source: Icons.close; width: 12px; colorize: Theme.text-secondary; }
+                        close := TouchArea { clicked => { AppState.close-tab(i); } }
+                    }
+                }
+                tab-menu := ContextMenuArea {
+                    x: 0;
+                    y: 0;
+                    width: 0;
+                    height: 0;
+                    Menu {
+                        MenuItem { title: "Close"; activated => { AppState.close-tab(i); } }
+                        MenuItem { title: "Close others"; activated => { AppState.close-others(i); } }
+                    }
+                }
+            }
+        }
+    }
+}
+
+component RowsPage inherits Rectangle {
+    background: Theme.surface;
+    VerticalLayout {
+        Rectangle {
+            height: 38px;
+            z: 10;
+            HorizontalLayout {
+                padding-left: 8px;
+                padding-right: 10px;
+                padding-top: 5px;
+                padding-bottom: 5px;
+                spacing: 4px;
+                ToolButton { icon: Icons.refresh; tooltip: "Reload (F5)"; clicked => { TableState.refresh(); } }
+                ToolButton { icon: Icons.filter; tooltip: "Filter columns (Ctrl+F)"; checked: GridState.filters; clicked => { TableState.toggle-filters(); } }
+                Separator { }
+                ToolButton { icon: Icons.plus; text: "New row"; enabled: GridState.editable; clicked => { TableState.add-row(); } }
+                ToolButton { icon: Icons.trash; tooltip: "Delete selected rows (Del)"; enabled: GridState.editable; clicked => { TableState.delete-rows(); } }
+                Separator { }
+                ToolButton { icon: Icons.download; text: "Export"; clicked => { TableState.export(); } }
+                ToolButton { icon: Icons.structure; text: "Structure"; clicked => { TableState.structure(); } }
+                Rectangle { horizontal-stretch: 1; }
+                if TableState.read-only != "": VerticalLayout {
+                    alignment: center;
+                    Chip { text: TableState.read-only; icon: Icons.lock; show-icon: true; }
+                }
+            }
+            Rectangle { y: parent.height - 1px; height: 1px; background: Theme.stroke; }
+        }
+        GridView { vertical-stretch: 1; }
+        if TableState.changes > 0: Rectangle {
+            height: 42px;
+            background: Theme.dark ? #332B00 : #FFF9E5;
+            Rectangle { y: 0; height: 1px; background: Theme.stroke; }
+            HorizontalLayout {
+                padding-left: 14px;
+                padding-right: 10px;
+                padding-top: 7px;
+                padding-bottom: 7px;
+                spacing: 8px;
+                Text {
+                    text: TableState.changes == 1 ? "1 changed row, not saved yet" : TableState.changes + " changed rows, not saved yet";
+                    color: Theme.text;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                    overflow: elide;
+                }
+                if TableState.saving: VerticalLayout { alignment: center; Spinner { width: 18px; height: 18px; indeterminate: true; } }
+                ToolButton { text: "Preview SQL"; show-icon: false; framed: true; clicked => { TableState.preview(); } }
+                ToolButton { text: "Discard"; icon: Icons.undo; framed: true; enabled: !TableState.saving; clicked => { TableState.discard(); } }
+                ToolButton { text: "Save"; icon: Icons.save; primary: true; enabled: !TableState.saving; clicked => { TableState.save(); } }
+            }
+        }
+    }
+}
+
+component QueryPage inherits Rectangle {
+    background: Theme.surface;
+    VerticalLayout {
+        Rectangle {
+            height: 38px;
+            z: 10;
+            HorizontalLayout {
+                padding-left: 8px;
+                padding-right: 10px;
+                padding-top: 5px;
+                padding-bottom: 5px;
+                spacing: 4px;
+                ToolButton { icon: Icons.play; text: "Run"; primary: true; tooltip: "Run the selection or everything (F5, Ctrl+Enter)"; enabled: !QueryState.running; clicked => { QueryState.run(); } }
+                ToolButton { icon: Icons.stop; tooltip: "Stop"; enabled: QueryState.running; danger: QueryState.running; clicked => { QueryState.stop(); } }
+                Separator { }
+                ToolButton { icon: Icons.format; text: "Format"; tooltip: "Format the selection or everything (Shift+Alt+F)"; clicked => { QueryState.format(); } }
+                ToolButton { icon: Icons.minimize; text: "Minimize"; tooltip: "One compact line, without comments (Shift+Alt+M)"; clicked => { QueryState.minimize(); } }
+                Separator { }
+                ToolButton { icon: Icons.history; text: "History"; tooltip: "Earlier and saved queries (Ctrl+H)"; clicked => { QueryState.history(); } }
+                ToolButton { icon: Icons.star; text: "Save query"; tooltip: "Keep this query under a name (Ctrl+S)"; clicked => { QueryState.save(); } }
+                Rectangle { horizontal-stretch: 1; }
+                if QueryState.in-transaction: VerticalLayout {
+                    alignment: center;
+                    Chip { text: "Open transaction: COMMIT or ROLLBACK"; fg: Theme.warning; icon: Icons.warning; show-icon: true; }
+                }
+                ComboBox {
+                    width: 190px;
+                    height: 28px;
+                    model: QueryState.connections;
+                    current-index: QueryState.connection;
+                    enabled: !QueryState.running;
+                    selected => { QueryState.connection-picked(self.current-index); }
+                }
+            }
+            Rectangle { y: parent.height - 1px; height: 1px; background: Theme.stroke; }
+        }
+        area := Rectangle {
+            vertical-stretch: 1;
+            property <length> top-height: max(60px, min(self.height - 90px, self.height * QueryState.split));
+            SqlEditor { x: 0; y: 0; width: 100%; height: area.top-height; }
+            Rectangle { y: area.top-height; height: 1px; background: Theme.stroke; }
+            Rectangle {
+                y: area.top-height + 1px;
+                height: parent.height - self.y;
+                VerticalLayout {
+                    Rectangle {
+                        height: 32px;
+                        z: 10;
+                        background: Theme.window;
+                        HorizontalLayout {
+                            padding-left: 6px;
+                            padding-right: 8px;
+                            padding-top: 2px;
+                            padding-bottom: 2px;
+                            spacing: 2px;
+                            for r[i] in QueryState.results: ToolButton {
+                                text: r.title;
+                                show-icon: false;
+                                checked: i == QueryState.active;
+                                danger: r.error;
+                                clicked => { QueryState.activate(i); }
+                            }
+                            Rectangle { horizontal-stretch: 1; }
+                            Text { text: QueryState.note; color: Theme.text-secondary; font-size: 11px; vertical-alignment: center; overflow: elide; }
+                            if QueryState.message == "" && QueryState.results.length > 0: ToolButton { icon: Icons.download; tooltip: "Export this result"; clicked => { QueryState.export(); } }
+                        }
+                        Rectangle { y: parent.height - 1px; height: 1px; background: Theme.stroke; }
+                    }
+                    if QueryState.message == "" && QueryState.results.length > 0: GridView { vertical-stretch: 1; }
+                    if QueryState.message != "" || QueryState.results.length == 0: Rectangle {
+                        vertical-stretch: 1;
+                        VerticalLayout {
+                            padding: 16px;
+                            spacing: 10px;
+                            alignment: start;
+                            if QueryState.running: HorizontalLayout { alignment: start; spacing: 10px; Spinner { width: 18px; height: 18px; indeterminate: true; } Text { text: "Running …"; color: Theme.text-secondary; vertical-alignment: center; } }
+                            if !QueryState.running: Text {
+                                text: QueryState.message != "" ? QueryState.message : "Results appear here. F5 runs the selected text, or everything.";
+                                color: QueryState.message-error ? Theme.danger : QueryState.message != "" ? Theme.text : Theme.text-tertiary;
+                                wrap: word-wrap;
+                            }
+                            if QueryState.can-add-semicolons && !QueryState.running: HorizontalLayout {
+                                alignment: start;
+                                ToolButton { text: "Add semicolons and run"; show-icon: false; framed: true; clicked => { QueryState.add-semicolons(); } }
+                            }
+                        }
+                    }
+                }
+            }
+            Splitter {
+                horizontal: true;
+                length: area.width;
+                x: 0;
+                y: area.top-height - 2px;
+                dragged(d) => { QueryState.split = max(0.1, min(0.9, (area.top-height + d) / area.height)); }
+            }
+        }
+    }
+}
+
+component StartPage inherits Rectangle {
+    background: Theme.surface;
+    VerticalLayout {
+        alignment: center;
+        spacing: 8px;
+        HorizontalLayout { alignment: center; Image { source: @image-url("app-icon.svg"); width: 72px; height: 72px; } }
+        Text { text: "Open a table on the left, or start a query"; font-size: 16px; color: Theme.text; horizontal-alignment: center; }
+        Text { text: "You can also drop a database file onto this window."; color: Theme.text-secondary; horizontal-alignment: center; }
+        Rectangle { height: 8px; }
+        HorizontalLayout {
+            alignment: center;
+            spacing: 8px;
+            ToolButton { text: "Open file …"; icon: Icons.folder; framed: true; clicked => { AppState.open-file(); } }
+            ToolButton { text: "New database …"; icon: Icons.plus; framed: true; clicked => { AppState.new-database(); } }
+            ToolButton { text: "New query"; icon: Icons.query; framed: true; clicked => { AppState.new-query(); } }
+        }
+    }
+}
+
+export component MainWindow inherits Window {
+    title: "DB Manager";
+    icon: @image-url("app-icon.svg");
+    preferred-width: 1280px;
+    preferred-height: 800px;
+    min-width: 760px;
+    min-height: 460px;
+    background: Theme.window;
+    default-font-size: 13px;
+
+    public function apply-theme(index: int) {
+        if (index == 1) {
+            Palette.color-scheme = ColorScheme.light;
+        } else if (index == 2) {
+            Palette.color-scheme = ColorScheme.dark;
+        } else {
+            Palette.color-scheme = ColorScheme.unknown;
+        }
+    }
+
+    public function focus-window() { keys.focus(); }
+
+    // Keys the focused control does not use arrive here.
+    keys := FocusScope {
+        init => { self.focus(); }
+        key-pressed(event) => {
+            AppState.key(event.text, event.modifiers.control, event.modifiers.shift, event.modifiers.alt) ? accept : reject
+        }
+        VerticalLayout {
+            Rectangle {
+                height: 42px;
+                background: Theme.window;
+                z: 20;
+                HorizontalLayout {
+                    padding-left: 12px;
+                    padding-right: 10px;
+                    padding-top: 7px;
+                    padding-bottom: 7px;
+                    spacing: 6px;
+                    Image { source: @image-url("app-icon.svg"); width: 22px; }
+                    Text { text: "DB Manager"; font-size: 14px; font-weight: 600; color: Theme.text; vertical-alignment: center; }
+                    Rectangle { width: 10px; }
+                    ToolButton { icon: Icons.folder; text: "Open file"; tooltip: "Open a database file (Ctrl+O)"; clicked => { AppState.open-file(); } }
+                    ToolButton { icon: Icons.database; text: "New database"; clicked => { AppState.new-database(); } }
+                    ToolButton { icon: Icons.query; text: "New query"; tooltip: "New query (Ctrl+N)"; clicked => { AppState.new-query(); } }
+                    Rectangle { horizontal-stretch: 1; }
+                    ToolButton { icon: Icons.settings; text: "Settings"; checked: AppState.settings-open; clicked => { AppState.settings-open = !AppState.settings-open; } }
+                }
+                Rectangle { y: parent.height - 1px; height: 1px; background: Theme.stroke; }
+            }
+            body := Rectangle {
+                vertical-stretch: 1;
+                HorizontalLayout {
+                    Sidebar { width: AppState.sidebar-width; }
+                    Rectangle { width: 1px; background: Theme.stroke; }
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        if AppState.tabs.length > 0: TabBar { }
+                        Rectangle {
+                            vertical-stretch: 1;
+                            clip: true;
+                            if AppState.settings-open: SettingsPage { }
+                            if !AppState.settings-open && AppState.page == "": StartPage { }
+                            if !AppState.settings-open && AppState.page == "rows": RowsPage { }
+                            if !AppState.settings-open && AppState.page == "query": QueryPage { }
+                            if !AppState.settings-open && AppState.page == "structure": StructureView { }
+                        }
+                    }
+                }
+                Splitter {
+                    x: AppState.sidebar-width - 2px;
+                    y: 0;
+                    length: body.height;
+                    dragged(d) => { AppState.sidebar-width = max(140px, min(root.width - 400px, AppState.sidebar-width + d)); }
+                }
+                if AppState.notice != "": Rectangle {
+                    x: parent.width - self.width - 16px;
+                    y: parent.height - self.height - 58px;
+                    width: min(560px, notice-text.preferred-width + 62px);
+                    height: notice-text.preferred-height + 22px;
+                    background: Theme.panel;
+                    border-width: 1px;
+                    border-color: AppState.notice-error ? Theme.danger : Theme.field-stroke;
+                    border-radius: Theme.radius;
+                    drop-shadow-blur: 14px;
+                    drop-shadow-color: #00000040;
+                    TouchArea { clicked => { AppState.dismiss-notice(); } }
+                    notice-text := Text {
+                        x: 14px;
+                        width: parent.width - 56px;
+                        text: AppState.notice;
+                        color: AppState.notice-error ? Theme.danger : Theme.text;
+                        wrap: word-wrap;
+                    }
+                    Image { x: parent.width - 28px; source: Icons.close; width: 14px; colorize: Theme.text-secondary; }
+                }
+            }
+            Rectangle {
+                height: 25px;
+                background: Theme.window;
+                Rectangle { y: 0; height: 1px; background: Theme.stroke; }
+                HorizontalLayout {
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    spacing: 10px;
+                    Text { text: AppState.status; font-size: 11px; color: Theme.text-secondary; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; min-width: 0; }
+                    Text { text: AppState.status-right; font-size: 11px; color: Theme.text-secondary; vertical-alignment: center; }
+                }
+            }
+        }
+    }
+    Dialogs { width: 100%; height: 100%; }
+}

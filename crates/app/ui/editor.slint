@@ -1,0 +1,167 @@
+import { EditorState, Theme } from "globals.slint";
+import { Bar } from "controls.slint";
+
+/// Draws what the text buffer in Rust shows, and sends it keys and clicks.
+export component SqlEditor inherits Rectangle {
+    background: Theme.surface;
+    clip: true;
+    property <length> font-size: EditorState.font-size;
+    property <length> line-height: round(font-size / 1px * 1.45) * 1px;
+    property <length> cell: ruler.preferred-width / 50;
+    property <length> gutter: EditorState.gutter * cell;
+    property <bool> blink: true;
+
+    function report() {
+        EditorState.resized(cell, line-height, self.width - gutter - 12px, self.height);
+    }
+    init => { report(); keys.focus(); }
+    property <length> size-sum: self.width + self.height * 7 + cell * 1000 + gutter * 3;
+    changed size-sum => { report(); }
+    property <int> focus-request: EditorState.focus-request;
+    changed focus-request => { keys.focus(); }
+
+    ruler := Text {
+        visible: false;
+        font-family: Theme.mono;
+        font-size: root.font-size;
+        text: "00000000000000000000000000000000000000000000000000";
+    }
+
+    // The cursor's line.
+    if EditorState.cursor-line >= 0 && !EditorState.has-selection: Rectangle {
+        x: 0;
+        y: EditorState.cursor-line * line-height;
+        height: line-height;
+        width: 100%;
+        background: Theme.dark ? #FFFFFF08 : #0000000A;
+    }
+    if EditorState.error-line >= 0: Rectangle {
+        x: 0;
+        y: EditorState.error-line * line-height;
+        height: line-height;
+        width: 100%;
+        background: Theme.danger.with-alpha(0.16);
+    }
+    for line[i] in EditorState.lines: Text {
+        x: 0;
+        y: i * line-height;
+        width: gutter - 2 * cell;
+        height: line-height;
+        text: line.number;
+        horizontal-alignment: right;
+        vertical-alignment: center;
+        color: i == EditorState.cursor-line ? Theme.text : Theme.text-tertiary;
+        font-family: Theme.mono;
+        font-size: root.font-size;
+    }
+    area := Rectangle {
+        x: gutter;
+        width: root.width - gutter;
+        height: 100%;
+        clip: true;
+        for mark in EditorState.marks: Rectangle {
+            x: (mark.x - EditorState.first-column) * cell;
+            y: mark.line * line-height;
+            width: mark.width * cell;
+            height: line-height;
+            background: Theme.selection.with-alpha(keys.has-focus ? 1 : 0.5);
+        }
+        for line[i] in EditorState.lines: Rectangle {
+            x: -EditorState.first-column * cell;
+            y: i * line-height;
+            height: line-height;
+            width: 100%;
+            for span in line.spans: Text {
+                x: span.x * cell;
+                height: 100%;
+                vertical-alignment: center;
+                text: span.text;
+                color: Theme.code(span.kind);
+                font-family: Theme.mono;
+                font-size: root.font-size;
+            }
+        }
+        if EditorState.cursor-line >= 0 && keys.has-focus: Rectangle {
+            x: (EditorState.cursor-column - EditorState.first-column) * cell;
+            y: EditorState.cursor-line * line-height + 1px;
+            width: 2px;
+            height: line-height - 2px;
+            background: Theme.text;
+            visible: blink;
+        }
+    }
+    Timer {
+        interval: 530ms;
+        running: keys.has-focus;
+        triggered => { blink = !blink; }
+    }
+    keys := FocusScope {
+        key-pressed(event) => {
+            blink = true;
+            EditorState.key(event.text, event.modifiers.control, event.modifiers.shift, event.modifiers.alt) ? accept : reject
+        }
+    }
+    touch := TouchArea {
+        mouse-cursor: self.mouse-x > gutter ? text : default;
+        property <float> column: (self.mouse-x - gutter) / cell + EditorState.first-column;
+        property <int> line: floor(self.mouse-y / line-height);
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.down) {
+                keys.focus();
+                blink = true;
+                EditorState.pointer(e.button == PointerEventButton.right ? "right" : "down", self.column, self.line, e.modifiers.shift);
+                if (e.button == PointerEventButton.right) {
+                    menu.show({ x: self.mouse-x, y: self.mouse-y });
+                }
+            }
+        }
+        moved => { EditorState.pointer("move", self.column, self.line, true); }
+        scroll-event(e) => {
+            if (e.modifiers.shift) {
+                EditorState.scroll(0, -round((e.delta-y + e.delta-x) / 12px));
+            } else {
+                EditorState.scroll(-round(e.delta-y / 20px), -round(e.delta-x / 12px));
+            }
+            accept
+        }
+    }
+    menu := ContextMenuArea {
+        width: 0;
+        height: 0;
+        x: 0;
+        y: 0;
+        Menu {
+            MenuItem { title: "Run"; activated => { EditorState.action("run"); } }
+            MenuSeparator { }
+            MenuItem { title: "Cut"; enabled: EditorState.has-selection; activated => { EditorState.action("cut"); } }
+            MenuItem { title: "Copy"; enabled: EditorState.has-selection; activated => { EditorState.action("copy"); } }
+            MenuItem { title: "Paste"; activated => { EditorState.action("paste"); } }
+            MenuItem { title: "Select all"; activated => { EditorState.action("all"); } }
+            MenuSeparator { }
+            MenuItem { title: "Undo"; enabled: EditorState.can-undo; activated => { EditorState.action("undo"); } }
+            MenuItem { title: "Comment on/off"; activated => { EditorState.action("comment"); } }
+            MenuItem { title: "Format"; activated => { EditorState.action("format"); } }
+            MenuItem { title: "Minimize"; activated => { EditorState.action("minimize"); } }
+        }
+    }
+    Bar {
+        x: parent.width - self.width;
+        width: 12px;
+        height: 100%;
+        value: EditorState.first-line;
+        total: EditorState.line-count;
+        page: EditorState.page-lines;
+        moved(v) => { EditorState.scroll-to(round(v), EditorState.first-column); }
+    }
+    Bar {
+        horizontal: true;
+        x: gutter;
+        y: parent.height - self.height;
+        width: parent.width - gutter - 12px;
+        height: 12px;
+        value: EditorState.first-column;
+        total: EditorState.column-count;
+        page: EditorState.page-columns;
+        moved(v) => { EditorState.scroll-to(EditorState.first-line, round(v)); }
+    }
+}

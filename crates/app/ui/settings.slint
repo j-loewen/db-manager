@@ -1,0 +1,162 @@
+import { CheckBox, ComboBox, ScrollView, SpinBox } from "std-widgets.slint";
+import { AppState, Icons, SettingsState, Theme } from "globals.slint";
+import { CodeView, Field, ToolButton } from "controls.slint";
+
+component Row inherits HorizontalLayout {
+    in property <string> label;
+    in property <string> hint;
+    spacing: 14px;
+    min-height: 34px;
+    VerticalLayout {
+        alignment: center;
+        horizontal-stretch: 1;
+        min-width: 150px;
+        Text { text: label; color: Theme.text; wrap: word-wrap; }
+        if hint != "": Text { text: hint; color: Theme.text-tertiary; font-size: 11px; wrap: word-wrap; }
+    }
+    @children
+}
+
+component Pick inherits VerticalLayout {
+    in property <[string]> choices;
+    in-out property <int> index;
+    alignment: center;
+    width: 210px;
+    ComboBox {
+        model: choices;
+        current-index <=> root.index;
+        selected => { SettingsState.changed(); }
+    }
+}
+
+component Switch inherits VerticalLayout {
+    in-out property <bool> on;
+    alignment: center;
+    width: 210px;
+    box := CheckBox {
+        text: on ? "On" : "Off";
+        checked <=> root.on;
+        toggled => { SettingsState.changed(); }
+    }
+}
+
+component Separator inherits VerticalLayout {
+    alignment: center;
+    width: 210px;
+    ComboBox {
+        model: ["Comma", "Semicolon"];
+        current-index: SettingsState.csv-semicolon ? 1 : 0;
+        selected => {
+            SettingsState.csv-semicolon = self.current-index == 1;
+            SettingsState.changed();
+        }
+    }
+}
+
+component Group inherits Text {
+    font-weight: 600;
+    font-size: 14px;
+    color: Theme.text;
+    height: 34px;
+    vertical-alignment: bottom;
+}
+
+export component SettingsPage inherits Rectangle {
+    background: Theme.surface;
+    VerticalLayout {
+        Rectangle {
+            height: 46px;
+            HorizontalLayout {
+                padding-left: 18px;
+                padding-right: 12px;
+                padding-top: 9px;
+                padding-bottom: 9px;
+                spacing: 6px;
+                Text { text: "Settings"; font-size: 17px; font-weight: 600; color: Theme.text; vertical-alignment: center; }
+                Rectangle { width: 14px; }
+                ToolButton { text: "General"; show-icon: false; checked: SettingsState.tab == 0; clicked => { SettingsState.tab = 0; } }
+                ToolButton { text: "SQL format"; show-icon: false; checked: SettingsState.tab == 1; clicked => { SettingsState.tab = 1; } }
+                Rectangle { horizontal-stretch: 1; }
+                ToolButton { icon: Icons.close; tooltip: "Close (Esc)"; clicked => { AppState.settings-open = false; } }
+            }
+            Rectangle { y: parent.height - 1px; height: 1px; background: Theme.stroke; }
+        }
+        if SettingsState.tab == 0: ScrollView {
+            HorizontalLayout {
+                alignment: start;
+                VerticalLayout {
+                    width: 620px;
+                    padding: 18px;
+                    padding-top: 4px;
+                    spacing: 4px;
+                    alignment: start;
+                    Group { text: "Appearance"; }
+                    Row { label: "Theme"; Pick { choices: ["Like Windows", "Light", "Dark"]; index <=> SettingsState.theme; } }
+                    Row {
+                        label: "Editor font size";
+                        VerticalLayout { alignment: center; width: 210px; SpinBox { minimum: 9; maximum: 28; value <=> SettingsState.font-size; edited => { SettingsState.changed(); } } }
+                    }
+                    Row { label: "Open the last tabs at start"; Switch { on <=> SettingsState.restore-tabs; } }
+                    Group { text: "Queries"; }
+                    Row {
+                        label: "Rows per result";
+                        hint: "A query stops after this many rows. Export writes all of them.";
+                        VerticalLayout { alignment: center; width: 210px; Field { text <=> SettingsState.result-limit; edited => { SettingsState.changed(); } } }
+                    }
+                    Row { label: "Ask before risky statements"; hint: "UPDATE or DELETE without WHERE, and DROP."; Switch { on <=> SettingsState.confirm-dangerous; } }
+                    Group { text: "Export"; }
+                    Row { label: "CSV separator"; hint: "Excel expects a semicolon in countries with a decimal comma."; Separator { } }
+                    Group { text: "About"; }
+                    Text { text: "DB Manager " + AppState.version; color: Theme.text; }
+                    Text { text: "Data folder: " + SettingsState.data-folder; color: Theme.text-secondary; overflow: elide; }
+                }
+            }
+        }
+        if SettingsState.tab == 1: HorizontalLayout {
+            ScrollView {
+                width: 460px;
+                VerticalLayout {
+                    padding: 18px;
+                    padding-top: 4px;
+                    padding-right: 22px;
+                    spacing: 2px;
+                    alignment: start;
+                    Group { text: "Lines"; }
+                    Row { label: "Indentation"; Pick { choices: ["Tab", "2 spaces", "4 spaces"]; index <=> SettingsState.indent; } }
+                    Row { label: "SELECT, FROM, WHERE …"; Pick { choices: ["Content on the next line", "Content on the same line"]; index <=> SettingsState.clauses; } }
+                    Row { label: "Columns"; Pick { choices: ["Each on a new line", "Fill the line"]; index <=> SettingsState.columns; } }
+                    Row { label: "Commas"; Pick { choices: ["After the column", "Before the column"]; index <=> SettingsState.commas; } }
+                    Row { label: "SET of UPDATE on its own line"; Switch { on <=> SettingsState.set-own-line; } }
+                    Row { label: "INSERT values"; Pick { choices: ["Each on a new line", "One line for each row"]; index <=> SettingsState.insert-rows; } }
+                    Row { label: "JOIN"; Pick { choices: ["Indented below FROM", "Level with FROM"]; index <=> SettingsState.joins; } }
+                    Row { label: "ON condition"; Pick { choices: ["On its own line", "On the line of the JOIN"]; index <=> SettingsState.on; } }
+                    Row { label: "Put ON conditions in brackets"; Switch { on <=> SettingsState.on-brackets; } }
+                    Row { label: "AND and OR"; Pick { choices: ["Start a new line", "End the line", "No line break"]; index <=> SettingsState.logic; } }
+                    Row { label: "IN lists, function arguments"; Pick { choices: ["Each on a new line", "On one line while they fit"]; index <=> SettingsState.arguments; } }
+                    Row { label: "Longest line, in characters"; VerticalLayout { alignment: center; width: 210px; SpinBox { minimum: 40; maximum: 400; step-size: 10; value <=> SettingsState.max-width; edited => { SettingsState.changed(); } } } }
+                    Row { label: "Empty lines between statements"; Pick { choices: ["None", "One", "Two"]; index <=> SettingsState.blank-lines; } }
+                    Group { text: "Words"; }
+                    Row { label: "Quotes around tables and columns"; hint: "[name], or what the database uses"; Pick { choices: ["Yes", "No, only where needed", "Leave as written"]; index <=> SettingsState.quotes; } }
+                    Row { label: "Tables and columns"; Pick { choices: ["As written", "lowercase", "UPPERCASE"]; index <=> SettingsState.names; } }
+                    Row { label: "Keywords, like SELECT"; Pick { choices: ["As written", "lowercase", "UPPERCASE"]; index <=> SettingsState.keywords; } }
+                    Row { label: "Functions, like GETDATE()"; Pick { choices: ["As written", "lowercase", "UPPERCASE"]; index <=> SettingsState.functions; } }
+                    Group { text: "Spaces and semicolons"; }
+                    Row { label: "Spaces around operators"; Switch { on <=> SettingsState.space-operators; } }
+                    Row { label: "Space after commas"; Switch { on <=> SettingsState.space-commas; } }
+                    Row { label: "Spaces inside brackets"; Switch { on <=> SettingsState.space-brackets; } }
+                    Row { label: "Add missing semicolons"; Switch { on <=> SettingsState.add-semicolons; } }
+                    Rectangle { height: 8px; }
+                    HorizontalLayout {
+                        alignment: start;
+                        ToolButton { text: "Back to the defaults"; icon: Icons.undo; framed: true; clicked => { SettingsState.reset-format(); } }
+                    }
+                }
+            }
+            VerticalLayout {
+                horizontal-stretch: 1;
+                padding: 14px;
+                CodeView { lines: SettingsState.preview; columns: SettingsState.preview-columns; }
+            }
+        }
+    }
+}

@@ -342,7 +342,7 @@ impl Session for SqliteSession {
         self.call(move |db, stop| {
             let io = |e: std::io::Error| DbError::new(format!("Writing the file failed: {e}"));
             let mut s = db.prepare(&query.sql).map_err(error)?;
-            let names: Vec<String> = s.column_names().into_iter().map(String::from).collect();
+            let names: Vec<String> = s.column_names().map(String::from).collect();
             sink.columns(&names).map_err(io)?;
             let mut rows = s.query(params(&query.params)).map_err(error)?;
             let mut n = 0;
@@ -379,7 +379,7 @@ fn run_one(db: &Connection, sql: &str, limit: usize, stop: &AtomicBool, o: &mut 
         return Err(DbError::new(format!("The query has a parameter ({name}); write the value instead.")));
     }
     o.reads_only = s.readonly();
-    o.columns = s.column_names().into_iter().map(String::from).collect();
+    o.columns = s.column_names().map(String::from).collect();
     let before = db.total_changes();
     let count = o.columns.len();
     let mut rows = s.raw_query();
