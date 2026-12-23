@@ -264,6 +264,28 @@ fn prepare(sql: &str, kind: DbKind, o: &FormatOptions) -> Vec<Tok> {
     out
 }
 
+/// Whether there is usually a space between two neighbours.
+fn wants_space(a: &Tok, b: &Tok, brackets: bool, commas: bool, operators: bool) -> bool {
+    use TokenKind::*;
+    match (a.kind, b.kind) {
+        (_, Comma | Semicolon | Dot) | (Dot, _) => false,
+        (Open, Close) => false,
+        (Open, _) | (_, Close) => brackets,
+        (Comma, _) => commas,
+        _ if a.sign || a.text == "::" || b.text == "::" => false,
+        (_, Open) if matches!(a.role, Role::Function | Role::Type) => false,
+        (Operator, _) if !a.star => operators,
+        (_, Operator) if !b.star && !b.sign && a.role != Role::Keyword => operators,
+        _ => true,
+    }
+}
+
+/// For each code token, whether a space belongs before it on one line.
+pub(super) fn one_line_spaces(sql: &str, kind: DbKind) -> Vec<bool> {
+    let t = prepare(sql, kind, &FormatOptions::default());
+    (0..t.len() - 1).map(|i| i > 0 && wants_space(&t[i - 1], &t[i], false, true, true)).collect()
+}
+
 /// A name with the wanted quotes and case, where that keeps its meaning.
 fn name(text: &str, token: TokenKind, kind: DbKind, o: &FormatOptions) -> String {
     let fold = kind.fold();
@@ -557,19 +579,8 @@ impl<'a> Printer<'a> {
     }
 
     fn wants_space(&self, i: usize) -> bool {
-        let (a, b) = (&self.t[i - 1], &self.t[i]);
-        use TokenKind::*;
-        match (a.kind, b.kind) {
-            (_, Comma | Semicolon | Dot) | (Dot, _) => false,
-            (Open, Close) => false,
-            (Open, _) | (_, Close) => self.o.space_brackets,
-            (Comma, _) => self.o.space_commas,
-            _ if a.sign || a.text == "::" || b.text == "::" => false,
-            (_, Open) if matches!(a.role, Role::Function | Role::Type) => false,
-            (Operator, _) if !a.star => self.o.space_operators,
-            (_, Operator) if !b.star && !b.sign && a.role != Role::Keyword => self.o.space_operators,
-            _ => true,
-        }
+        let o = self.o;
+        wants_space(&self.t[i - 1], &self.t[i], o.space_brackets, o.space_commas, o.space_operators)
     }
 
     // --- Looking ahead -----------------------------------------------------
