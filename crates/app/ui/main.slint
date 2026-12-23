@@ -102,7 +102,7 @@ component RowsPage inherits Rectangle {
             }
             Rectangle { y: parent.height - 1px; height: 1px; background: Theme.stroke; }
         }
-        GridView { vertical-stretch: 1; }
+        GridView { vertical-stretch: 1; takes-focus: true; }
         if TableState.changes > 0: Rectangle {
             height: 42px;
             background: Theme.dark ? #332B00 : #FFF9E5;

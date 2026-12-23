@@ -1,0 +1,74 @@
+# DB Manager
+
+A fast, simple desktop app to browse, query and edit databases. Written in
+Rust with [Slint](https://slint.dev). Runs on Windows; SQLite is supported
+now. SQL Server, Oracle, PostgreSQL and MySQL are planned, in that order.
+
+## What it does
+
+- **Browse:** open a file, drop it on the window or pass it on the command
+  line. Tables open at once, whatever their size. Click a header to sort.
+- **Filter** (Ctrl+F): type below a column. Plain text finds what contains it;
+  `=x`, `<>x`, `>5`, `<=5`, `null` and `not null` also work.
+- **Edit:** changes are collected and highlighted. **Save** writes them in one
+  transaction, or nothing at all if a row was changed by someone else in the
+  meantime. *Preview SQL* shows the statements first.
+- **Query:** several statements, one result each. Run the selection or
+  everything, stop it, and find it again in the history.
+- **Format and minimize SQL,** with your own style under Settings → SQL format.
+- **Structure:** create, rename and drop tables, columns and indexes. The SQL
+  is always shown before it runs.
+- **Export** a table (with its filter) or a result to CSV, JSON or SQL.
+
+## Keys
+
+| Key | |
+|---|---|
+| Ctrl+O, Ctrl+N | Open a file, new query |
+| Ctrl+W, Ctrl+Shift+T | Close the tab, open it again |
+| Ctrl+Tab | Next tab |
+| F5 | Run the query, or reload the table |
+| Ctrl+Enter | Run the query |
+| Ctrl+S | Save the changes, or the query under a name |
+| Ctrl+H | History and saved queries |
+| Shift+Alt+F, Shift+Alt+M | Format, minimize |
+| Ctrl+/ | Comment lines |
+| F2, Enter, or just type | Edit the cell |
+| Ctrl+0 | Set NULL |
+| Ins, Del | New row, delete rows |
+| Ctrl+C, Ctrl+Shift+C, Ctrl+V | Copy, copy with headers, paste cells |
+
+## Good to know
+
+- Foreign keys are enforced for everything the app does. SQLite itself leaves
+  them off by default, so a change that other tools allow can fail here.
+- Tables without a usable key, and views, are read-only. The tab says why.
+- The type or constraints of an existing column cannot be changed: SQLite
+  would have to rebuild the whole table.
+- The formatter leaves double-quoted names as they are, because SQLite may
+  read them as text.
+- The SQL editor has no support for input methods (Chinese, Japanese, Korean).
+
+Settings are in `%APPDATA%`, history and the log in `%LOCALAPPDATA%`; the exact
+folder is shown under Settings. `DB_MANAGER_HOME` puts everything in another
+folder, for example for tests.
+
+## Development
+
+```
+cargo run -p db-manager -- some.db
+cargo test --workspace
+cargo clippy --workspace --all-targets --all-features -- -D warnings
+```
+
+| Crate | |
+|---|---|
+| `crates/core` | Values, edits, SQL tools, export, settings. No UI, no database. |
+| `crates/drivers` | The `Session` trait and one module for each database. |
+| `crates/app` | The window: Slint files in `ui/`, one Rust module per area. |
+
+`crates/app/src/drive.rs` runs scripts of clicks and keys against the real
+window and takes pictures (`--features drive`). After a change of
+`app-icon.svg`, run `cargo run --manifest-path packaging/icons/Cargo.toml`.
+
+Licence: AGPL-3.0-only.

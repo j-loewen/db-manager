@@ -43,6 +43,8 @@ fn init_logging(paths: &AppPaths) {
 }
 
 fn main() -> anyhow::Result<()> {
+    #[cfg(feature = "drive")]
+    let started = std::time::Instant::now();
     let paths = AppPaths::detect()?;
     init_logging(&paths);
     let settings: Settings = dbm_core::settings::load(&paths.settings_file());
@@ -88,7 +90,7 @@ fn main() -> anyhow::Result<()> {
         files.iter().for_each(|f| tree_ui::open_path(a, f));
     });
     #[cfg(feature = "drive")]
-    drive::start();
+    drive::start(started);
     ui.run()?;
     with(tabs::save_window);
     // Ends running queries with their sessions.

@@ -6,7 +6,7 @@
 //! One step per line: `click 100 200`, `double`, `right`, `drag x y x2 y2`,
 //! `wheel x y dy`, `key ctrl+s`, `type some text`, `wait 300`,
 //! `shot name.png`, `grid copy`, `tree drop`, `theme dark`, `open path`,
-//! `echo text`, `status`, `scroll n`, `idle`, `quit`.
+//! `echo text`, `status`, `scroll n`, `frames n rows`, `quit`.
 
 use crate::state::with;
 use crate::*;
@@ -15,7 +15,64 @@ use slint::{LogicalPosition, SharedString};
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
-pub fn start() {
+/// Frames still to scroll, when they were drawn, and rows per frame.
+#[derive(Default)]
+struct Frames {
+    left: i32,
+    rows: i32,
+    times: Vec<Instant>,
+}
+
+thread_local! {
+    static FRAMES: std::cell::RefCell<Frames> = Default::default();
+}
+
+/// Every frame drawn asks for the next one, so this is as fast as it gets.
+fn drawn() {
+    let next = FRAMES.with_borrow_mut(|f| {
+        if f.left == 0 {
+            return None;
+        }
+        f.left -= 1;
+        f.times.push(Instant::now());
+        if f.left == 0 {
+            let gaps: Vec<f64> = f.times.windows(2).map(|w| (w[1] - w[0]).as_secs_f64() * 1000.0).collect();
+            let mut sorted = gaps.clone();
+            sorted.sort_by(f64::total_cmp);
+            let at = |p: f64| sorted[((sorted.len() - 1) as f64 * p) as usize];
+            let average = gaps.iter().sum::<f64>() / gaps.len() as f64;
+            println!(
+                "{} frames: {average:.1} ms on average, median {:.1}, 99% {:.1}, slowest {:.1}",
+                gaps.len(),
+                at(0.5),
+                at(0.99),
+                at(1.0)
+            );
+            return None;
+        }
+        Some((f.left, f.rows))
+    });
+    if let Some((left, rows)) = next {
+        slint::Timer::single_shot(Duration::ZERO, move || {
+            let g = with(|a| a.ui());
+            let g = g.global::<GridState>();
+            g.invoke_scroll_rows(rows);
+            g.invoke_scroll_left((left % 100) as f32 * 60.0);
+        });
+    }
+}
+
+pub fn start(started: Instant) {
+    let ui = with(|a| a.ui());
+    let mut first = true;
+    let _ = ui.window().set_rendering_notifier(move |state, _| {
+        if matches!(state, slint::RenderingState::AfterRendering) {
+            if std::mem::take(&mut first) {
+                println!("first frame {:.0} ms after main began", started.elapsed().as_secs_f64() * 1000.0);
+            }
+            drawn();
+        }
+    });
     let Ok(path) = std::env::var("DB_MANAGER_SCRIPT") else { return };
     let steps = std::fs::read_to_string(path).expect("the script can be read");
     next(steps.lines().map(str::to_string).collect(), 400);
@@ -122,7 +179,12 @@ fn run(step: &str) -> u64 {
             let s = ui.global::<AppState>();
             println!("{} | {} | notice: {}", s.get_status(), s.get_status_right(), s.get_notice());
         }
-        // Frames while scrolling: each step changes every visible row.
+        "frames" => {
+            FRAMES.set(Frames { left: n[0] as i32, rows: n[1] as i32, times: Vec::new() });
+            ui.global::<GridState>().invoke_scroll_rows(1);
+            w.request_redraw();
+        }
+        // The app's own work for each scroll step, without the drawing.
         "scroll" => {
             let mut slowest = Duration::ZERO;
             let start = Instant::now();

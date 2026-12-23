@@ -136,7 +136,7 @@ export component SettingsPage inherits Rectangle {
                     Row { label: "Longest line, in characters"; VerticalLayout { alignment: center; width: 210px; SpinBox { minimum: 40; maximum: 400; step-size: 10; value <=> SettingsState.max-width; edited => { SettingsState.changed(); } } } }
                     Row { label: "Empty lines between statements"; Pick { choices: ["None", "One", "Two"]; index <=> SettingsState.blank-lines; } }
                     Group { text: "Words"; }
-                    Row { label: "Quotes around tables and columns"; hint: "[name], or what the database uses"; Pick { choices: ["Yes", "No, only where needed", "Leave as written"]; index <=> SettingsState.quotes; } }
+                    Row { label: "Put names in quotes"; hint: "[name], or what the database uses"; Pick { choices: ["Yes", "No, only where needed", "Leave as written"]; index <=> SettingsState.quotes; } }
                     Row { label: "Tables and columns"; Pick { choices: ["As written", "lowercase", "UPPERCASE"]; index <=> SettingsState.names; } }
                     Row { label: "Keywords, like SELECT"; Pick { choices: ["As written", "lowercase", "UPPERCASE"]; index <=> SettingsState.keywords; } }
                     Row { label: "Functions, like GETDATE()"; Pick { choices: ["As written", "lowercase", "UPPERCASE"]; index <=> SettingsState.functions; } }

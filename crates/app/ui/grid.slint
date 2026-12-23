@@ -22,7 +22,11 @@ export component GridView inherits Rectangle {
     property <int> focus-request: GridState.focus-request;
     changed focus-request => { keys.focus(); }
 
+    /// Takes the keyboard when it appears; a result below the editor does not.
+    in property <bool> takes-focus;
+
     keys := FocusScope {
+        init => { if (root.takes-focus) { self.focus(); } }
         key-pressed(event) => {
             GridState.key(event.text, event.modifiers.control, event.modifiers.shift, event.modifiers.alt) ? accept : reject
         }

@@ -57,15 +57,12 @@ export component Sidebar inherits Rectangle {
                     accessible-role: list-item;
                     accessible-label: row.text;
                     touch := TouchArea {
-                        clicked => {
-                            TreeState.clicked(i);
-                            keys.focus();
-                        }
                         double-clicked => { TreeState.activated(i); }
                         pointer-event(e) => {
-                            if (e.kind == PointerEventKind.down && e.button == PointerEventButton.right) {
-                                TreeState.clicked(i);
-                                keys.focus();
+                            if (e.kind != PointerEventKind.down) { return; }
+                            TreeState.clicked(i);
+                            keys.focus();
+                            if (e.button == PointerEventButton.right) {
                                 menu.show({
                                     x: self.absolute-position.x + self.mouse-x - menu.absolute-position.x,
                                     y: self.absolute-position.y + self.mouse-y - menu.absolute-position.y,
