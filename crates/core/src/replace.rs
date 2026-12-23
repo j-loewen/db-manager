@@ -59,7 +59,7 @@ fn head(sql: &str, code: &[Token], db: DbKind) -> Option<Head> {
     }
     let verb = first.start..code.get(i - 1)?.end;
     // UNIQUE, CLUSTERED and the like stand before INDEX.
-    let (at, what) = (i..(i + 4).min(code.len())).find_map(|n| {
+    let (at, what) = (i..(i + if db == DbKind::MySql { 16 } else { 4 }).min(code.len())).find_map(|n| {
         let kinds = [ObjectKind::View, ObjectKind::Trigger, ObjectKind::Index];
         kinds.into_iter().find(|k| is(sql, code.get(n), k.word())).map(|k| (n, k))
     })?;
@@ -150,6 +150,8 @@ pub fn replace(
         if what == ObjectKind::Index && db == DbKind::SqlServer { Some("dbo") } else { table.schema.as_deref() };
     // Names of indexes and triggers have no schema in PostgreSQL.
     let own = db == DbKind::Postgres && what != ObjectKind::View && head.name == (None, old.to_string());
+    // The server makes a trigger only in the database of its table.
+    let own = own || (db == DbKind::MySql && what == ObjectKind::Trigger && head.name.1 == old);
     if !own && !same(db, &head.name, schema, old) {
         let alone = match db {
             DbKind::Postgres => what != ObjectKind::View,
@@ -162,6 +164,7 @@ pub fn replace(
         return Err(format!("The name in the SQL must stay {shown}. Use a query to make another {word}."));
     }
     if let Some(on) = &head.on
+        && !(db == DbKind::MySql && what == ObjectKind::Trigger && on.1 == table.name)
         && !same(db, on, table.schema.as_deref(), &table.name)
     {
         if bare(db, on, &table.name) {
@@ -201,7 +204,18 @@ pub fn replace(
         }
         return Ok(out);
     }
-    if db == DbKind::Postgres && what == ObjectKind::View {
+    if db == DbKind::MySql && what == ObjectKind::Trigger {
+        let after = |t: &&crate::schema::TriggerInfo| {
+            let code = self::code(&t.sql, db);
+            let at = order(&t.sql, &code).filter(|i| is(&t.sql, code.get(*i), "FOLLOWS"));
+            at.and_then(|i| name(&t.sql, &code, i + 1, db)).is_some_and(|n| n.0.1 == old)
+        };
+        // It would run last from now on.
+        let next = table.triggers.iter().find(after).map(|t| format!("PRECEDES {}", db.quote(&t.name)));
+        let new = next.map_or_else(|| sql.to_string(), |next| ordered(sql, &next));
+        return Ok(vec![drop(what, old), new]);
+    }
+    if matches!(db, DbKind::Postgres | DbKind::MySql) && what == ObjectKind::View {
         // Keeps the rights and triggers.
         return Ok(vec![format!("{}CREATE OR REPLACE{}", &sql[..head.verb.start], &sql[head.verb.end..])]);
     }
@@ -233,6 +247,20 @@ pub fn replace(
     Ok(out)
 }
 
+/// Where a MySQL trigger has FOLLOWS or PRECEDES, or would have it.
+fn order(sql: &str, code: &[Token]) -> Option<usize> {
+    (2..code.len()).find(|&i| is(sql, code.get(i - 2), "EACH") && is(sql, code.get(i - 1), "ROW"))
+}
+
+/// A MySQL trigger with its place among the others, if it has none.
+pub fn ordered(sql: &str, place: &str) -> String {
+    let code = code(sql, DbKind::MySql);
+    let at = order(sql, &code).filter(|i| !["FOLLOWS", "PRECEDES"].iter().any(|w| is(sql, code.get(*i), w)));
+    let Some(at) = at else { return sql.to_string() };
+    let at = code[at - 1].end;
+    format!("{} {place}{}", &sql[..at], &sql[at..])
+}
+
 /// When a trigger runs: "after insert, update".
 pub fn trigger_events(db: DbKind, sql: &str) -> String {
     let code = code(sql, db);
@@ -246,6 +274,7 @@ pub fn trigger_events(db: DbKind, sql: &str) -> String {
             || (here("AS") && !execute)
             || (db == DbKind::Oracle && (here("DECLARE") || here("WHEN")))
             || (db == DbKind::Postgres && (here("EXECUTE") || here("WHEN") || here("FOR")))
+            || (db == DbKind::MySql && here("ON"))
         {
             break;
         } else if here("AFTER") || (here("FOR") && db == DbKind::SqlServer) {
@@ -324,6 +353,25 @@ mod tests {
         assert_eq!(replace(k, &t, ix, sql).unwrap(), ["DROP INDEX [ix] ON [s].[t]", sql]);
         assert!(replace(k, &t, ix, &format!("{sql}; DELETE FROM s.t")).is_err());
         assert!(replace(k, &t, ix, "CREATE INDEX ix ON t (a)").is_err());
+    }
+
+    #[test]
+    fn on_mysql() {
+        let k = DbKind::MySql;
+        let v = table(ObjectKind::View, None, "v");
+        let sql = "CREATE ALGORITHM=UNDEFINED DEFINER=`root`@`%` SQL SECURITY DEFINER VIEW `v` AS SELECT 1";
+        assert_eq!(replace(k, &v, None, sql).unwrap(), [sql.replacen("CREATE", "CREATE OR REPLACE", 1)]);
+        let mut t = table(ObjectKind::Table, None, "t");
+        let sql = "CREATE DEFINER=`root`@`%` TRIGGER `tr` AFTER UPDATE ON `t` FOR EACH ROW BEGIN DELETE FROM u; SET @a = 1; END";
+        let part = Some((ObjectKind::Trigger, "tr"));
+        assert_eq!(replace(k, &t, part, sql).unwrap(), ["DROP TRIGGER `tr`", sql]);
+        assert_eq!(trigger_events(k, sql), "after update");
+        let sql2 = "CREATE TRIGGER t2 AFTER UPDATE ON t FOR EACH ROW FOLLOWS `tr` SET @a = 2";
+        t.triggers.push(TriggerInfo { name: "t2".into(), sql: sql2.into(), disabled: false });
+        assert!(replace(k, &t, part, sql).unwrap()[1].contains("FOR EACH ROW PRECEDES `t2` BEGIN DELETE"));
+        assert_eq!(replace(k, &t, Some((ObjectKind::Trigger, "t2")), sql2).unwrap()[1], sql2);
+        let sql = "CREATE FULLTEXT INDEX ix ON t (a)";
+        assert_eq!(replace(k, &t, Some((ObjectKind::Index, "ix")), sql).unwrap(), ["DROP INDEX `ix` ON `t`", sql]);
     }
 
     #[test]

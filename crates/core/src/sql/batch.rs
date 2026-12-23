@@ -83,7 +83,7 @@ fn go(sql: &str, all: &[Token], i: usize) -> Option<(usize, u32)> {
 /// Blocks and routines, which the formatter does not know.
 pub(super) fn has_blocks(sql: &str, code: &[Token], kind: DbKind) -> bool {
     let word = |i: usize| code.get(i).filter(|t| t.kind == TokenKind::Word).map(|t| t.text(sql).to_uppercase());
-    if matches!(kind, DbKind::Oracle | DbKind::Postgres) {
+    if matches!(kind, DbKind::Oracle | DbKind::Postgres | DbKind::MySql) {
         return statements(sql, code, true, kind)
             .iter()
             .any(|p| matches!(p.verb, Verb::Routine | Verb::CreateTrigger | Verb::Block));
@@ -131,6 +131,21 @@ pub fn may_write(sql: &str, kind: DbKind) -> bool {
         "OPENQUERY",
         "NEXT",
     ];
+    if kind == DbKind::MySql {
+        let code: Vec<Token> = tokenize(sql, kind).into_iter().filter(Token::is_code).collect();
+        return statements(sql, &code, false, kind).iter().any(|p| {
+            let words = code[p.range.clone()].iter().filter(|t| t.kind == TokenKind::Word);
+            let words: Vec<String> = words.map(|t| t.text(sql).to_uppercase()).collect();
+            match words.first().map(String::as_str) {
+                None => code[p.range.clone()].iter().any(|t| t.kind != TokenKind::Semicolon),
+                Some("SHOW" | "DESCRIBE" | "DESC" | "HELP" | "USE") => false,
+                Some("SELECT" | "WITH" | "EXPLAIN" | "TABLE" | "VALUES" | "SET" | "BEGIN" | "START") => {
+                    words.iter().any(|w| WRITES.contains(&w.as_str()))
+                }
+                _ => true,
+            }
+        });
+    }
     const READS: &[&str] = &["SELECT", "WITH", "DECLARE", "SET", "PRINT", "USE", "IF", "BEGIN", "WAITFOR"];
     if kind == DbKind::Oracle {
         // A block can call anything without a word that tells so.
@@ -164,6 +179,24 @@ mod tests {
 
     fn cut(sql: &str) -> Vec<(&str, u32)> {
         batches(sql, DbKind::SqlServer).into_iter().map(|b| (sql[b.range].trim(), b.times)).collect()
+    }
+
+    #[test]
+    fn mysql_writes() {
+        let w = |sql| may_write(sql, DbKind::MySql);
+        for sql in
+            ["SHOW CREATE TABLE t", "select replace(a, 'b', 'c') from t; desc t", "explain select 1", "(SELECT 1)"]
+        {
+            assert!(!w(sql), "{sql}");
+        }
+        for sql in [
+            "SELECT 1; CALL p()",
+            "with x as (select 1) delete from t",
+            "replace into t values (1)",
+            "SELECT 1 INTO @a",
+        ] {
+            assert!(w(sql), "{sql}");
+        }
     }
 
     #[test]

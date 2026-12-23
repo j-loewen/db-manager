@@ -49,8 +49,7 @@ fn show(a: &mut App, title: &str, action: &str) {
     dialogs::open(a, "connect", title, "", action);
     let ui = a.ui();
     let s = ui.global::<ConnectState>();
-    let kinds: Vec<KindItem> =
-        DbKind::ALL.iter().map(|k| KindItem { name: k.label().into(), enabled: dbm_drivers::supported(*k) }).collect();
+    let kinds: Vec<SharedString> = DbKind::ALL.iter().map(|k| k.label().into()).collect();
     s.set_kinds(ModelRc::new(VecModel::from(kinds)));
     s.set_can_save_password(credential::SUPPORTED);
     s.set_tab(0);
@@ -234,9 +233,6 @@ pub fn string_edited(a: &mut App) -> Result<(), String> {
     let before = entered(a);
     let parsed = conn_string::parse(&s.get_conn_string(), before.kind)?;
     let c = parsed.connection;
-    if !dbm_drivers::supported(c.kind) {
-        return Err(format!("{} is not supported yet.", c.kind.label()));
-    }
     // A password only goes to the server it was entered for.
     if !c.password.is_empty() {
         s.set_password(c.password.as_str().into());

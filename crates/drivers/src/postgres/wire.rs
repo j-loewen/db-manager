@@ -2,6 +2,7 @@
 //! text, which is what the grid shows, and so needs to know no types.
 
 use super::{KIND, cancelled};
+use crate::stop::Stop;
 use crate::{DbError, Result, address};
 use bytes::{BufMut, BytesMut};
 use dbm_core::value::BIG;
@@ -13,39 +14,15 @@ use postgres_protocol::message::backend::{ErrorFields, Message};
 use postgres_protocol::message::frontend;
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
-use tokio::sync::Notify;
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, sleep_until, timeout};
 
 const CONNECT: Duration = Duration::from_secs(10);
 /// How long the server may take to stop before the connection is given up.
 const STOP: Duration = Duration::from_secs(5);
-
-/// Stops one call, from any thread.
-#[derive(Default)]
-pub struct Stop {
-    wanted: AtomicBool,
-    signal: Notify,
-}
-
-impl Stop {
-    pub fn set(&self) {
-        self.wanted.store(true, Ordering::SeqCst);
-        self.signal.notify_one();
-    }
-
-    pub fn is_set(&self) -> bool {
-        self.wanted.load(Ordering::SeqCst)
-    }
-
-    pub async fn wait(&self) {
-        self.signal.notified().await;
-    }
-}
 
 trait Stream: AsyncRead + AsyncWrite + Send + Sync + Unpin {}
 impl<T: AsyncRead + AsyncWrite + Send + Sync + Unpin> Stream for T {}
@@ -411,7 +388,7 @@ impl Client {
         let until = self.stopping.as_ref().map(|s| s.1);
         let read = tokio::select! {
             n = self.stream.read_buf(&mut self.input) => n,
-            () = stop.signal.notified(), if until.is_none() => {
+            () = stop.wait(), if until.is_none() => {
                 self.interrupt();
                 return Ok(());
             }

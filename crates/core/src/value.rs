@@ -203,6 +203,17 @@ impl Affinity {
         }
     }
 
+    /// By the type as it is written: `int unsigned`, `varchar(50)`.
+    pub fn of_mysql_type(t: &str) -> Affinity {
+        match t.split(['(', ' ']).next().unwrap_or_default() {
+            "tinyint" | "smallint" | "mediumint" | "int" | "bigint" | "year" | "bit" => Affinity::Integer,
+            "decimal" => Affinity::Decimal,
+            "float" | "double" => Affinity::Real,
+            "binary" | "varbinary" | "tinyblob" | "blob" | "mediumblob" | "longblob" | "vector" => Affinity::Binary,
+            _ => Affinity::Text,
+        }
+    }
+
     pub fn is_number(self) -> bool {
         matches!(self, Affinity::Integer | Affinity::Real | Affinity::Numeric | Affinity::Decimal)
     }

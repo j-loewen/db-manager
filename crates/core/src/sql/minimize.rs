@@ -16,8 +16,18 @@ pub fn minimize(sql: &str, kind: DbKind) -> Result<String, Unchanged> {
     }
 }
 
+/// DELIMITER needs a line of its own.
+pub(super) fn no_delimiter(sql: &str, tokens: &[Token], kind: DbKind) -> Result<(), Unchanged> {
+    if kind == DbKind::MySql && !super::split::delimiters(sql, tokens).is_empty() {
+        let why = "SQL with DELIMITER is left as it is. The lines are not needed here: BEGIN … END is understood.";
+        return Err(Unchanged(why.into()));
+    }
+    Ok(())
+}
+
 fn one_line(sql: &str, kind: DbKind) -> Result<String, Unchanged> {
     let tokens = tokenize(sql, kind);
+    no_delimiter(sql, &tokens, kind)?;
     let keep: Vec<&Token> = tokens.iter().filter(|t| t.is_code() || (t.is_comment() && is_hint(t.text(sql)))).collect();
     let mut spaces = one_line_spaces(sql, kind).into_iter();
     let mut out = String::with_capacity(sql.len());

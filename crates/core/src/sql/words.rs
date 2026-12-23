@@ -448,11 +448,278 @@ const POSTGRES_RESERVED: &[&str] = &[
     "WITH",
 ];
 
+/// `information_schema.keywords` of MySQL 8.4 with `reserved = 1`.
+const MYSQL_RESERVED: &[&str] = &[
+    "ACCESSIBLE",
+    "ADD",
+    "ALL",
+    "ALTER",
+    "ANALYZE",
+    "AND",
+    "AS",
+    "ASC",
+    "ASENSITIVE",
+    "BEFORE",
+    "BETWEEN",
+    "BIGINT",
+    "BINARY",
+    "BLOB",
+    "BOTH",
+    "BY",
+    "CALL",
+    "CASCADE",
+    "CASE",
+    "CHANGE",
+    "CHAR",
+    "CHARACTER",
+    "CHECK",
+    "COLLATE",
+    "COLUMN",
+    "CONDITION",
+    "CONSTRAINT",
+    "CONTINUE",
+    "CONVERT",
+    "CREATE",
+    "CROSS",
+    "CUBE",
+    "CUME_DIST",
+    "CURRENT_DATE",
+    "CURRENT_TIME",
+    "CURRENT_TIMESTAMP",
+    "CURRENT_USER",
+    "CURSOR",
+    "DATABASE",
+    "DATABASES",
+    "DAY_HOUR",
+    "DAY_MICROSECOND",
+    "DAY_MINUTE",
+    "DAY_SECOND",
+    "DEC",
+    "DECIMAL",
+    "DECLARE",
+    "DEFAULT",
+    "DELAYED",
+    "DELETE",
+    "DENSE_RANK",
+    "DESC",
+    "DESCRIBE",
+    "DETERMINISTIC",
+    "DISTINCT",
+    "DISTINCTROW",
+    "DIV",
+    "DOUBLE",
+    "DROP",
+    "DUAL",
+    "EACH",
+    "ELSE",
+    "ELSEIF",
+    "EMPTY",
+    "ENCLOSED",
+    "ESCAPED",
+    "EXCEPT",
+    "EXISTS",
+    "EXIT",
+    "EXPLAIN",
+    "FALSE",
+    "FETCH",
+    "FIRST_VALUE",
+    "FLOAT",
+    "FLOAT4",
+    "FLOAT8",
+    "FOR",
+    "FORCE",
+    "FOREIGN",
+    "FROM",
+    "FULLTEXT",
+    "FUNCTION",
+    "GENERATED",
+    "GET",
+    "GRANT",
+    "GROUP",
+    "GROUPING",
+    "GROUPS",
+    "HAVING",
+    "HIGH_PRIORITY",
+    "HOUR_MICROSECOND",
+    "HOUR_MINUTE",
+    "HOUR_SECOND",
+    "IF",
+    "IGNORE",
+    "IN",
+    "INDEX",
+    "INFILE",
+    "INNER",
+    "INOUT",
+    "INSENSITIVE",
+    "INSERT",
+    "INT",
+    "INT1",
+    "INT2",
+    "INT3",
+    "INT4",
+    "INT8",
+    "INTEGER",
+    "INTERSECT",
+    "INTERVAL",
+    "INTO",
+    "IO_AFTER_GTIDS",
+    "IO_BEFORE_GTIDS",
+    "IS",
+    "ITERATE",
+    "JOIN",
+    "JSON_TABLE",
+    "KEY",
+    "KEYS",
+    "KILL",
+    "LAG",
+    "LAST_VALUE",
+    "LATERAL",
+    "LEAD",
+    "LEADING",
+    "LEAVE",
+    "LEFT",
+    "LIKE",
+    "LIMIT",
+    "LINEAR",
+    "LINES",
+    "LOAD",
+    "LOCALTIME",
+    "LOCALTIMESTAMP",
+    "LOCK",
+    "LONG",
+    "LONGBLOB",
+    "LONGTEXT",
+    "LOOP",
+    "LOW_PRIORITY",
+    "MATCH",
+    "MAXVALUE",
+    "MEDIUMBLOB",
+    "MEDIUMINT",
+    "MEDIUMTEXT",
+    "MIDDLEINT",
+    "MINUTE_MICROSECOND",
+    "MINUTE_SECOND",
+    "MOD",
+    "MODIFIES",
+    "NATURAL",
+    "NO_WRITE_TO_BINLOG",
+    "NOT",
+    "NTH_VALUE",
+    "NTILE",
+    "NULL",
+    "NUMERIC",
+    "OF",
+    "ON",
+    "OPTIMIZE",
+    "OPTIMIZER_COSTS",
+    "OPTION",
+    "OPTIONALLY",
+    "OR",
+    "ORDER",
+    "OUT",
+    "OUTER",
+    "OUTFILE",
+    "OVER",
+    "PARTITION",
+    "PERCENT_RANK",
+    "PRECISION",
+    "PRIMARY",
+    "PROCEDURE",
+    "PURGE",
+    "QUALIFY",
+    "RANGE",
+    "RANK",
+    "READ",
+    "READ_WRITE",
+    "READS",
+    "REAL",
+    "RECURSIVE",
+    "REFERENCES",
+    "REGEXP",
+    "RELEASE",
+    "RENAME",
+    "REPEAT",
+    "REPLACE",
+    "REQUIRE",
+    "RESIGNAL",
+    "RESTRICT",
+    "RETURN",
+    "REVOKE",
+    "RIGHT",
+    "RLIKE",
+    "ROW",
+    "ROW_NUMBER",
+    "ROWS",
+    "SCHEMA",
+    "SCHEMAS",
+    "SECOND_MICROSECOND",
+    "SELECT",
+    "SENSITIVE",
+    "SEPARATOR",
+    "SET",
+    "SHOW",
+    "SIGNAL",
+    "SMALLINT",
+    "SPATIAL",
+    "SPECIFIC",
+    "SQL",
+    "SQL_BIG_RESULT",
+    "SQL_CALC_FOUND_ROWS",
+    "SQL_SMALL_RESULT",
+    "SQLEXCEPTION",
+    "SQLSTATE",
+    "SQLWARNING",
+    "SSL",
+    "STARTING",
+    "STORED",
+    "STRAIGHT_JOIN",
+    "SYSTEM",
+    "TABLE",
+    "TABLESAMPLE",
+    "TERMINATED",
+    "THEN",
+    "TINYBLOB",
+    "TINYINT",
+    "TINYTEXT",
+    "TO",
+    "TRAILING",
+    "TRIGGER",
+    "TRUE",
+    "UNDO",
+    "UNION",
+    "UNIQUE",
+    "UNLOCK",
+    "UNSIGNED",
+    "UPDATE",
+    "USAGE",
+    "USE",
+    "USING",
+    "UTC_DATE",
+    "UTC_TIME",
+    "UTC_TIMESTAMP",
+    "VALUES",
+    "VARBINARY",
+    "VARCHAR",
+    "VARCHARACTER",
+    "VARYING",
+    "VIRTUAL",
+    "WHEN",
+    "WHERE",
+    "WHILE",
+    "WINDOW",
+    "WITH",
+    "WRITE",
+    "XOR",
+    "YEAR_MONTH",
+    "ZEROFILL",
+];
+
 pub fn is_reserved_in(word: &str, kind: DbKind) -> bool {
     let more = match kind {
         DbKind::SqlServer => TSQL_RESERVED,
         DbKind::Oracle => ORACLE_RESERVED,
         DbKind::Postgres => POSTGRES_RESERVED,
+        DbKind::MySql => MYSQL_RESERVED,
         _ => &[],
     };
     is_reserved(word) || more.iter().any(|r| r.eq_ignore_ascii_case(word))
@@ -577,6 +844,12 @@ fn statement_roles(sql: &str, code: &[Token], verb: Verb, out: &mut [Role], kind
             out[i] = role;
             continue;
         }
+        if kind == DbKind::MySql
+            && let Some(role) = mysql_role(prev, w, next, verb)
+        {
+            out[i] = role;
+            continue;
+        }
         if prev == "." || next == "." {
             out[i] = if next == "(" { Role::Function } else { Role::Name };
             continue;
@@ -659,9 +932,16 @@ fn statement_roles(sql: &str, code: &[Token], verb: Verb, out: &mut [Role], kind
             }
             _ => Role::Name,
         };
+        // PARTITION BY RANGE (year(d)): no column has a bracket after its name.
+        if verb == Verb::CreateTable && was_item && next == "(" {
+            out[i] = Role::Function;
+        }
         if kind == DbKind::Oracle && out[i] == Role::Name && ORACLE_RESERVED.contains(&w) {
             out[i] = Role::Keyword;
         }
+    }
+    if kind == DbKind::MySql {
+        mysql_columns(code, &upper, verb, out);
     }
 }
 
@@ -739,6 +1019,166 @@ fn postgres_role(prev: &str, w: &str, next: &str) -> Option<Role> {
         (_, "IF", "NOT" | "EXISTS") | (")", "REPEATABLE", "(") => true,
         (_, "CASCADE" | "RESTRICT", ";" | ",") => true,
         (_, "OPERATOR", "(") => true,
+        _ => false,
+    };
+    word.then_some(Role::Keyword)
+}
+
+/// The columns of MySQL's indexes, which look like functions in `name(10)`,
+/// and the type in `CONVERT(x, SIGNED)`.
+fn mysql_columns(code: &[Token], upper: &[String], verb: Verb, out: &mut [Role]) {
+    let at = |i: usize| upper.get(i).map_or(";", String::as_str);
+    let is = |i: usize, k: TokenKind| code.get(i).is_some_and(|t| t.kind == k);
+    let is_name = |i: usize| is(i, TokenKind::Quoted) || (is(i, TokenKind::Word) && !MYSQL_RESERVED.contains(&at(i)));
+    for i in 0..code.len() {
+        let prev = if i == 0 { ";" } else { at(i - 1) };
+        if at(i) == "CONVERT" && is(i + 1, TokenKind::Open) {
+            let (mut depth, mut second) = (0, false);
+            for j in i + 1..code.len() {
+                match code[j].kind {
+                    TokenKind::Open => depth += 1,
+                    TokenKind::Close => depth -= 1,
+                    TokenKind::Comma if depth == 1 => second = true,
+                    TokenKind::Word if second && depth == 1 && out[j] != Role::Keyword => out[j] = Role::Type,
+                    _ => {}
+                }
+                if depth == 0 {
+                    break;
+                }
+            }
+            continue;
+        }
+        let index = matches!(at(i), "KEY" | "INDEX") && prev != "." && is(i, TokenKind::Word);
+        if !index && !(verb == Verb::CreateIndex && at(i) == "ON") {
+            continue;
+        }
+        let mut j = i + 1;
+        if at(j) == "IF" {
+            j += if at(j + 1) == "NOT" { 3 } else { 2 };
+        }
+        let named = is(j + 1, TokenKind::Open) || matches!(at(j + 1), "USING" | "ON" | ".");
+        if is_name(j) && (named || matches!(prev, "DROP" | "RENAME" | "ALTER")) {
+            out[j] = Role::Name;
+            j += 1;
+            while is(j, TokenKind::Dot) {
+                j += 2;
+            }
+        }
+        if at(j) == "USING" {
+            j += 2;
+        }
+        if !is(j, TokenKind::Open) {
+            continue;
+        }
+        let mut depth = 0;
+        for n in j..code.len() {
+            depth += i32::from(is(n, TokenKind::Open)) - i32::from(is(n, TokenKind::Close));
+            let starts = is(n, TokenKind::Open) || is(n, TokenKind::Comma);
+            let length = !is(n + 2, TokenKind::Open) || at(n + 3) == "#";
+            if depth == 1 && starts && length && is_name(n + 1) {
+                out[n + 1] = Role::Name;
+            }
+            if depth == 0 {
+                break;
+            }
+        }
+    }
+}
+
+/// Words that MySQL has beside the usual ones.
+fn mysql_role(prev: &str, w: &str, next: &str, verb: Verb) -> Option<Role> {
+    if prev == "." || next == "." {
+        return None;
+    }
+    match w {
+        "CUME_DIST" | "DENSE_RANK" | "FIRST_VALUE" | "GROUPING" | "JSON_TABLE" | "LAG" | "LAST_VALUE" | "LEAD"
+        | "NTH_VALUE" | "NTILE" | "PERCENT_RANK" | "RANK" | "ROW_NUMBER" => return Some(Role::Function),
+        // Without brackets after them these are no functions.
+        "LEFT" | "RIGHT" | "IF" | "MOD" | "CHAR" | "CONVERT" | "DATABASE" | "SCHEMA" | "INSERT" | "REPLACE"
+        | "REPEAT" | "VALUES" | "TRUNCATE" | "BINARY"
+            if next == "(" && !matches!(prev, "INTO" | "TABLE" | ")" | ";") && !(w == "VALUES" && prev == "#") =>
+        {
+            let of_type = matches!(w, "CHAR" | "BINARY") && matches!(prev, "AS" | "," | "RETURNING");
+            let rows = w == "VALUES" && !matches!(prev, "=" | "," | "(" | "+" | "-" | "*" | "/");
+            return Some(if of_type || rows { Role::Keyword } else { Role::Function });
+        }
+        "CHARACTER" if next == "SET" => return Some(Role::Keyword),
+        "CURRENT_DATE" | "CURRENT_TIME" | "CURRENT_TIMESTAMP" | "CURRENT_USER" | "LOCALTIME" | "LOCALTIMESTAMP"
+        | "UTC_DATE" | "UTC_TIME" | "UTC_TIMESTAMP" => return Some(Role::Function),
+        "BIGINT" | "BINARY" | "BLOB" | "CHAR" | "CHARACTER" | "DEC" | "DECIMAL" | "DOUBLE" | "FLOAT" | "FLOAT4"
+        | "FLOAT8" | "INT" | "INT1" | "INT2" | "INT3" | "INT4" | "INT8" | "INTEGER" | "LONG" | "LONGBLOB"
+        | "LONGTEXT" | "MEDIUMBLOB" | "MEDIUMINT" | "MEDIUMTEXT" | "MIDDLEINT" | "NUMERIC" | "PRECISION" | "REAL"
+        | "SMALLINT" | "TINYBLOB" | "TINYINT" | "TINYTEXT" | "UNSIGNED" | "VARBINARY" | "VARCHAR" | "VARCHARACTER"
+        | "VARYING" | "ZEROFILL" => return Some(Role::Type),
+        _ => {}
+    }
+    if MYSQL_RESERVED.contains(&w) {
+        return Some(Role::Keyword);
+    }
+    // _utf8mb4 'text'
+    if w.starts_with('_') && next == "'" {
+        return Some(Role::Plain);
+    }
+    let of_type = match (prev, w, next) {
+        ("AS", "SIGNED" | "JSON" | "DATE" | "DATETIME" | "TIME" | "YEAR", ")" | "(" | "ARRAY") => true,
+        (_, "SIGNED" | "UNSIGNED", "INTEGER") => true,
+        // DATE '2024-01-31'
+        (_, "DATE" | "TIME" | "TIMESTAMP", "'") => true,
+        _ => false,
+    };
+    if of_type {
+        return Some(Role::Type);
+    }
+    // (…) AS x (a, b)
+    if prev == "AS" && next == "(" && verb == Verb::Rows && w != "NCHAR" {
+        return Some(Role::Name);
+    }
+    let unit =
+        matches!(w, "MICROSECOND" | "SECOND" | "MINUTE" | "HOUR" | "DAY" | "WEEK" | "MONTH" | "QUARTER" | "YEAR");
+    // INTERVAL 1 DAY, EXTRACT(DAY FROM x), TIMESTAMPDIFF(DAY, a, b)
+    if unit && next != "(" && (matches!(prev, "#" | "'" | "?" | ")") || matches!((prev, next), ("(", "FROM" | ","))) {
+        return Some(Role::Keyword);
+    }
+    let word = match (prev, w, next) {
+        (_, "SOUNDS", "LIKE") | (_, "MEMBER", "OF") | (_, "OJ", _) => true,
+        (_, "SHARE", _) if matches!(prev, "FOR" | "IN") => true,
+        ("LOCK", "IN", _) | ("SHARE", "MODE", _) => true,
+        (_, "NOWAIT", ";" | ")") | (_, "SKIP", "LOCKED") | ("SKIP", "LOCKED", _) => true,
+        ("IN", "BOOLEAN", "MODE") | ("BOOLEAN", "MODE", _) | (_, "LANGUAGE", "MODE") | ("LANGUAGE", "MODE", _) => true,
+        ("WITH", "ROLLUP", _) | (_, "EXPANSION", ")") | ("WITH", "QUERY", "EXPANSION") => true,
+        (_, "DUPLICATE", "KEY") | (_, "QUICK", "FROM") => true,
+        (_, "SQL_NO_CACHE" | "SQL_CACHE" | "SQL_BUFFER_RESULT", _) if prev != "AS" && prev != "," => true,
+        ("USING", "BTREE" | "HASH", _) | (_, "CHARSET", "=" | "'") | ("DEFAULT", "CHARSET", _) => true,
+        ("EXPLAIN" | "ANALYZE" | "DESCRIBE" | "DESC", "FORMAT", "=") => true,
+        ("=", "TREE" | "JSON" | "TRADITIONAL", "SELECT" | "WITH" | "INSERT" | "UPDATE" | "DELETE" | "TABLE") => true,
+        ("VALUES", "LESS", "THAN") | ("LESS", "THAN", _) | (_, "ROW_FORMAT", "=") => true,
+        (
+            "SHOW" | "FULL" | "LOCK" | "UNLOCK" | "FLUSH",
+            "TABLES" | "COLUMNS" | "STATUS" | "VARIABLES" | "GRANTS",
+            _,
+        ) => true,
+        ("SHOW", "FULL" | "SESSION" | "GLOBAL" | "ENGINE" | "PROCESSLIST" | "WARNINGS" | "ERRORS", _) => true,
+        (_, "MODIFY" | "FIRST" | "AFTER" | "ALGORITHM" | "INPLACE" | "INSTANT" | "COPY", _) if verb == Verb::Alter => {
+            true
+        }
+        ("(", "PATH" | "NESTED", _) | (_, "PATH", "'") | (_, "ORDINALITY", _) | (_, "NESTED", "PATH") => true,
+        ("'", "COLUMNS", "(") | (_, "ERROR", "ON") | ("ON", "ERROR", _) | ("ON", "EMPTY", _) => true,
+        (_, "ESCAPE", "'") | (_, "UNKNOWN", _) if prev == "IS" || prev == "NOT" || w == "ESCAPE" => true,
+        ("CHECK", "OPTION", _) | (_, "CASCADED" | "LOCAL", "CHECK") | (_, "SECURITY", "DEFINER" | "INVOKER") => true,
+        ("SECURITY", "DEFINER" | "INVOKER", _) | (_, "DEFINER" | "ALGORITHM", "=") => true,
+        ("=", "UNDEFINED" | "MERGE" | "TEMPTABLE", "SQL" | "DEFINER" | "VIEW" | ";") => true,
+        (_, "TEMPORARY", "TABLE") | (_, "INVISIBLE" | "VISIBLE", ";" | "," | ")") => true,
+        (_, "AUTO_INCREMENT" | "ENGINE" | "COMMENT", "=" | "'" | "," | "PRIMARY" | "KEY" | "UNIQUE" | "NOT") => true,
+        ("NOT" | "ONLY" | "READ" | "ISOLATION", "ENFORCED" | "WRITE" | "LEVEL", _) => true,
+        ("ON", "DUPLICATE", _) | (_, "UNBOUNDED", _) | (_, "PRECEDING" | "FOLLOWING", _) => true,
+        (_, "TRUNCATE", "PARTITION") => true,
+        // The first word of a statement.
+        (
+            ";",
+            "SHOW" | "TRUNCATE" | "HANDLER" | "DO" | "START" | "COMMIT" | "ROLLBACK" | "SAVEPOINT" | "FLUSH" | "RESET"
+            | "PREPARE" | "EXECUTE" | "DEALLOCATE" | "REPAIR" | "CHECKSUM" | "XA" | "INSTALL" | "UNINSTALL" | "BEGIN",
+            _,
+        ) => true,
         _ => false,
     };
     word.then_some(Role::Keyword)

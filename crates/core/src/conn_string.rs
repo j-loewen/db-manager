@@ -71,7 +71,7 @@ pub fn parse(text: &str, kind: DbKind) -> Result<Parsed, String> {
     for (key, value) in pairs {
         set(&mut p, &key, value)?;
     }
-    if p.connection.kind == DbKind::Postgres {
+    if matches!(p.connection.kind, DbKind::Postgres | DbKind::MySql) {
         with_colon(&mut p.connection);
     }
     if p.connection.kind == DbKind::Oracle && !p.connection.server.is_empty() {
@@ -85,7 +85,7 @@ pub fn parse(text: &str, kind: DbKind) -> Result<Parsed, String> {
     Ok(p)
 }
 
-/// `box,5432`, as it is collected here, the way PostgreSQL writes it.
+/// `box,5432`, as it is collected here, the way PostgreSQL and MySQL write it.
 fn with_colon(c: &mut Connection) {
     if let Some((host, port)) = c.server.rsplit_once(',') {
         let host = if host.contains(':') && !host.starts_with('[') { format!("[{host}]") } else { host.to_string() };
@@ -197,6 +197,9 @@ fn kind_of(pairs: &[(String, String)], chosen: DbKind) -> DbKind {
     let source = pairs.iter().find(|(k, _)| ["data source", "datasource"].contains(&k.to_ascii_lowercase().as_str()));
     if has(&["filename"]) || source.is_some_and(|(_, v)| is_file(v)) {
         DbKind::Sqlite
+    } else if chosen != DbKind::Oracle && has(&["server"]) && has(&["port", "sslmode"]) {
+        // SQL Server has the port in the server's name.
+        DbKind::MySql
     } else if has(&["host", "hostaddr", "dbname"]) && chosen != DbKind::MySql {
         DbKind::Postgres
     } else if chosen.is_server() || source.is_none() && !has(&["server", "address", "addr", "network address"]) {
@@ -290,11 +293,13 @@ fn set(p: &mut Parsed, key: &str, value: String) -> Result<(), String> {
         "integratedsecurity" | "trustedconnection" if !file => c.windows_login = yes(&value),
         "trustservercertificate" if !file => c.trust_certificate = yes(&value),
         // Without "verify" the certificate is not looked at.
-        "sslmode" if c.kind == DbKind::Postgres => match value.to_ascii_lowercase().replace('-', "").as_str() {
-            "require" | "prefer" | "allow" => c.trust_certificate = true,
-            "verifyca" | "verifyfull" => c.trust_certificate = false,
-            _ => p.unused.push(key.to_string()),
-        },
+        "sslmode" if matches!(c.kind, DbKind::Postgres | DbKind::MySql) => {
+            match value.to_ascii_lowercase().replace(['-', '_', ' '], "").as_str() {
+                "require" | "required" | "prefer" | "preferred" | "allow" => c.trust_certificate = true,
+                "verifyca" | "verifyfull" | "verifyidentity" => c.trust_certificate = false,
+                _ => p.unused.push(key.to_string()),
+            }
+        }
         // Always on.
         "encrypt" if !file && yes(&value) => {}
         "authentication" if !file => match value.to_ascii_lowercase().replace(' ', "").as_str() {
@@ -325,7 +330,7 @@ fn url(p: &mut Parsed, scheme: &str, rest: &str) -> Result<(), String> {
     c.password = decode(password);
     let address = decode(address);
     c.server = if c.kind == DbKind::Oracle { address } else { with_comma(&address) };
-    if c.kind == DbKind::Postgres {
+    if matches!(c.kind, DbKind::Postgres | DbKind::MySql) {
         with_colon(c);
     }
     let path = decode(path.trim_end_matches('/'));
@@ -407,7 +412,8 @@ pub fn write(c: &Connection) -> String {
         if !c.user.is_empty() {
             parts.push(("User Id", c.user.clone()));
         }
-    } else if c.kind == DbKind::Postgres {
+    } else if matches!(c.kind, DbKind::Postgres | DbKind::MySql) {
+        let mysql = c.kind == DbKind::MySql;
         if c.server.is_empty() {
             return String::new();
         }
@@ -415,14 +421,20 @@ pub fn write(c: &Connection) -> String {
             !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()) && (!h.contains(':') || h.ends_with(']'))
         });
         let (host, port) = port.unwrap_or((&c.server, ""));
-        parts.push(("Host", host.to_string()));
-        for (name, value) in [("Port", port), ("Database", &c.database), ("Username", &c.user)] {
+        parts.push((if mysql { "Server" } else { "Host" }, host.to_string()));
+        for (name, value) in
+            [("Port", port), ("Database", &c.database), (if mysql { "Uid" } else { "Username" }, &c.user)]
+        {
             if !value.is_empty() {
                 parts.push((name, value.to_string()));
             }
         }
-        if c.trust_certificate {
-            parts.push(("Trust Server Certificate", "true".into()));
+        match () {
+            () if mysql => {
+                parts.push(("SslMode", if c.trust_certificate { "Required" } else { "VerifyFull" }.into()));
+            }
+            () if c.trust_certificate => parts.push(("Trust Server Certificate", "true".into())),
+            () => {}
         }
     } else {
         if c.server.is_empty() {
@@ -528,6 +540,26 @@ mod tests {
             }
         }
         assert_eq!(ok("host=box user=me password='a b\\'c'", DbKind::Sqlite).connection.password, "a b'c");
+    }
+
+    #[test]
+    fn mysql() {
+        for text in [
+            "mysql://me:p%40w@box:3307/shop?ssl-mode=REQUIRED",
+            "jdbc:mysql://box:3307/shop?user=me&password=p%40w&sslMode=PREFERRED",
+            "Server=box;Port=3307;Database=shop;Uid=me;Pwd=p@w;SslMode=Required",
+            "Driver={MySQL ODBC 8.4 Unicode Driver};Server=box;Port=3307;Database=shop;User=me;Password=p@w;SslMode=preferred",
+        ] {
+            for kind in [DbKind::Sqlite, DbKind::SqlServer, DbKind::MySql] {
+                let c = ok(text, kind).connection;
+                assert_eq!((c.kind, &*c.server, &*c.database), (DbKind::MySql, "box:3307", "shop"), "{text}");
+                assert_eq!((&*c.user, &*c.password, c.trust_certificate), ("me", "p@w", true), "{text}");
+                for trust_certificate in [true, false] {
+                    let c = Connection { password: String::new(), trust_certificate, ..c.clone() };
+                    assert_eq!(ok(&write(&c), DbKind::Sqlite).connection, c);
+                }
+            }
+        }
     }
 
     #[test]

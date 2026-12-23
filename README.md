@@ -1,8 +1,8 @@
 # DB Manager
 
 A fast, simple desktop app to browse, query and edit databases. Written in
-Rust with [Slint](https://slint.dev). Runs on Windows; SQLite, SQL Server,
-Oracle and PostgreSQL are supported now. MySQL is planned.
+Rust with [Slint](https://slint.dev). Runs on Windows; it opens SQLite,
+SQL Server, Oracle, PostgreSQL and MySQL.
 
 ## What it does
 
@@ -20,6 +20,8 @@ Oracle and PostgreSQL are supported now. MySQL is planned.
   procedures, functions and packages of all schemas that the login may see.
 - **PostgreSQL:** 12 or later. The tree lists all databases of the server, or only
   one if you name it, with tables, views, procedures and functions of all schemas.
+- **MySQL:** 5.7 or later, tested with 8.4. The tree lists all databases of the server, or
+  only one if you name it. MariaDB speaks the same protocol, but it was not tested.
 - **Indexes and triggers** are listed below their table in the tree.
   Each opens on a page of its own.
 - **SQL on every structure page:** the SQL is at the top. For views, indexes and
@@ -89,6 +91,18 @@ Oracle and PostgreSQL are supported now. MySQL is planned.
 - PostgreSQL: saving an index or a trigger drops it and makes it again, in one
   transaction. For a view the server allows new columns only at the end.
 - PostgreSQL: `COPY … FROM STDIN` and `\` commands belong to `psql` and do not work here.
+- MySQL: the connection is encrypted when the server offers it. A new server makes its own
+  certificate, which Windows does not know: turn on "Trust the server's certificate" if
+  you know the server.
+- MySQL: every change of the structure is permanent at once, also inside `BEGIN`. When a
+  changed trigger or index cannot be saved, the version before is made again.
+- MySQL: *Save* is one transaction only for tables whose engine has transactions, such as
+  InnoDB. With MyISAM, changes before the failing one stay, and the message says so.
+- MySQL: a table needs a primary key, or a unique index without NULL, to be edited. Shapes
+  (`POINT` and the like) are shown, but cannot be edited.
+- MySQL: `BEGIN … END` is understood without `DELIMITER`; scripts that have it work too.
+  `LOAD DATA LOCAL` is refused, so that no server can ask for files of this computer.
+- MySQL: events are not listed in the tree. `SHOW EVENTS` in a query shows them.
 - The formatter leaves procedures and SQL with `IF`, `WHILE` or `BEGIN` as
   they are, and says so.
 - The formatter leaves double-quoted names as they are, because SQLite may
@@ -127,7 +141,14 @@ For PostgreSQL each test makes a schema that begins with `t_`:
 DB_MANAGER_TEST_POSTGRES='host:5432|user|password|database'
 ```
 
-A fifth part, `|trust`, accepts any certificate.
+For MySQL each test makes a database that begins with `dbmt_` and drops it, and one makes
+users with such names:
+
+```
+DB_MANAGER_TEST_MYSQL='host:3306|user|password'
+```
+
+In the last two a further part, `|trust`, accepts any certificate.
 
 | Crate | |
 |---|---|

@@ -48,6 +48,7 @@ pub fn statements(sql: &str, code: &[Token], loose: bool, db: DbKind) -> Vec<Pie
     let mut needs_rows = false;
     let plsql = db == DbKind::Oracle;
     let postgres = db == DbKind::Postgres;
+    let mysql = db == DbKind::MySql;
     // In PL/SQL: open blocks, and whether the last one was just closed.
     let (mut open, mut ended) = (0usize, false);
     let slash = |i: usize| plsql && code.get(i).is_some_and(|t| is_slash(sql, t));
@@ -69,11 +70,15 @@ pub fn statements(sql: &str, code: &[Token], loose: bool, db: DbKind) -> Vec<Pie
         if i == start {
             depth = usize::from(token.kind == TokenKind::Open);
             blocks = None;
-            verb = if plsql { first_verb_oracle(&word, i) } else { first_verb(&word, i) };
+            verb = match db {
+                DbKind::Oracle => first_verb_oracle(&word, i),
+                DbKind::MySql => first_verb_mysql(&word, i),
+                _ => first_verb(&word, i),
+            };
             let w = word(i);
             waiting = w == "WITH" || w == "EXPLAIN";
             needs_rows = w == "INSERT" || w == "REPLACE";
-            (open, ended) = (usize::from(w == "BEGIN"), false);
+            (open, ended) = (usize::from(plsql && w == "BEGIN"), false);
         } else if plsql && is_unit(verb) {
             match word(i).as_str() {
                 "BEGIN" => open += 1,
@@ -91,6 +96,23 @@ pub fn statements(sql: &str, code: &[Token], loose: bool, db: DbKind) -> Vec<Pie
                 ended = false;
             }
             continue;
+        } else if mysql && is_unit(verb) {
+            // IF and REPEAT are functions too; these words come before the statements.
+            let first = match code[i - 1].kind {
+                TokenKind::Semicolon => true,
+                TokenKind::Operator => code[i - 1].text(sql) == ":",
+                TokenKind::Close => open == 0,
+                _ => matches!(
+                    word(i - 1).as_str(),
+                    "BEGIN" | "THEN" | "ELSE" | "DO" | "LOOP" | "REPEAT" | "ROW" | "DETERMINISTIC" | "SQL" | "DATA"
+                ),
+            };
+            match word(i).as_str() {
+                "BEGIN" | "CASE" | "LOOP" | "WHILE" if word(i - 1) != "END" => open += 1,
+                "IF" | "REPEAT" if first && word(i - 1) != "END" => open += 1,
+                "END" => open = open.saturating_sub(1),
+                _ => {}
+            }
         } else if verb == Verb::Routine && !postgres {
             continue;
         } else if verb == Verb::Routine {
@@ -123,12 +145,14 @@ pub fn statements(sql: &str, code: &[Token], loose: bool, db: DbKind) -> Vec<Pie
             {
                 out.push(Piece { range: start..i, verb });
                 start = i;
-                verb = first_verb(&word, i);
+                verb = if mysql { first_verb_mysql(&word, i) } else { first_verb(&word, i) };
+                open = 0;
                 waiting = w == "WITH" || w == "EXPLAIN";
                 needs_rows = w == "INSERT" || w == "REPLACE";
             }
         }
-        let inside = matches!(verb, Verb::CreateTrigger | Verb::Routine) && blocks.is_some_and(|b| b > 0);
+        let inside =
+            matches!(verb, Verb::CreateTrigger | Verb::Routine) && blocks.is_some_and(|b| b > 0) || (mysql && open > 0);
         // CREATE RULE … DO (a; b)
         if token.kind == TokenKind::Semicolon && !inside && !(postgres && depth > 0) {
             out.push(Piece { range: start..i + 1, verb });
@@ -144,6 +168,83 @@ pub fn statements(sql: &str, code: &[Token], loose: bool, db: DbKind) -> Vec<Pie
 /// PL/SQL, which has semicolons inside and needs its last one.
 pub fn is_unit(verb: Verb) -> bool {
     matches!(verb, Verb::Routine | Verb::CreateTrigger | Verb::Block)
+}
+
+/// Between CREATE and what it makes, MySQL can say a lot:
+/// `ALGORITHM = MERGE DEFINER = a@b SQL SECURITY INVOKER`.
+fn first_verb_mysql(word: &dyn Fn(usize) -> String, i: usize) -> Verb {
+    if word(i) != "CREATE" {
+        // ALTER PROCEDURE changes only its settings.
+        return if word(i) == "ALTER" { Verb::Alter } else { first_verb(word, i) };
+    }
+    (i + 1..i + 16)
+        .find_map(|n| {
+            Some(match word(n).as_str() {
+                "PROCEDURE" | "FUNCTION" | "EVENT" => Verb::Routine,
+                "TRIGGER" => Verb::CreateTrigger,
+                "TABLE" => Verb::CreateTable,
+                "VIEW" => Verb::CreateView,
+                "INDEX" => Verb::CreateIndex,
+                "DATABASE" | "SCHEMA" | "USER" | "ROLE" | "SERVER" | "TABLESPACE" => Verb::Other,
+                _ => return None,
+            })
+        })
+        .unwrap_or(Verb::Other)
+}
+
+/// The lines `DELIMITER //` of MySQL's tools: each with what is the delimiter
+/// after it. They are no SQL.
+pub(super) fn delimiters<'a>(sql: &'a str, all: &[Token]) -> Vec<(Range<usize>, &'a str)> {
+    let mut out = Vec::new();
+    for t in all.iter().filter(|t| t.kind == TokenKind::Word && t.text(sql).eq_ignore_ascii_case("DELIMITER")) {
+        let start = sql[..t.start].rfind('\n').map_or(0, |n| n + 1);
+        let end = sql[t.end..].find('\n').map_or(sql.len(), |n| t.end + n);
+        let sign = sql[t.end..end].trim();
+        if sql[start..t.start].trim().is_empty() && !sign.is_empty() && !sign.contains(char::is_whitespace) {
+            out.push((start..end, sign));
+        }
+    }
+    out
+}
+
+/// A script with DELIMITER lines, in pieces.
+fn delimited(sql: &str) -> Option<Vec<Range<usize>>> {
+    let kind = DbKind::MySql;
+    let all = tokenize(sql, kind);
+    let marks = delimiters(sql, &all);
+    if marks.is_empty() {
+        return None;
+    }
+    let mut out = Vec::new();
+    let mut from = 0;
+    let mut sign = ";";
+    for (line, next) in marks.into_iter().chain([(sql.len()..sql.len(), ";")]) {
+        // A text or comment before may have swallowed it.
+        if line.start < from {
+            continue;
+        }
+        let code: Vec<Token> =
+            all.iter().filter(|t| t.is_code() && t.start >= from && t.start < line.start).copied().collect();
+        if sign == ";" {
+            for p in statements(sql, &code, false, kind) {
+                out.push(code[p.range.start].start..code[p.range.end - 1].end);
+            }
+        } else {
+            let mut start = from;
+            let mut next_start = from;
+            for t in code.iter().filter(|t| !matches!(t.kind, TokenKind::String | TokenKind::Quoted)) {
+                for at in t.start..t.end {
+                    if at >= next_start && sql.is_char_boundary(at) && sql[at..line.start].starts_with(sign) {
+                        out.push(start..at);
+                        (start, next_start) = (at + sign.len(), at + sign.len());
+                    }
+                }
+            }
+            out.push(start..line.start);
+        }
+        (from, sign) = (line.end, next);
+    }
+    Some(out)
 }
 
 fn first_verb_oracle(word: &dyn Fn(usize) -> String, i: usize) -> Verb {
@@ -237,7 +338,19 @@ fn begins(w: &str, prev: &str, next: &str, before: Option<TokenKind>, after: Opt
         "WITH" => {
             next == "RECURSIVE"
                 || (matches!(after, Some(TokenKind::Word | TokenKind::Quoted))
-                    && !matches!(next, "TIES" | "CHECK" | "READ" | "TIME" | "LOCAL" | "ROWID")
+                    && !matches!(
+                        next,
+                        "TIES"
+                            | "CHECK"
+                            | "READ"
+                            | "TIME"
+                            | "LOCAL"
+                            | "CASCADED"
+                            | "ROWID"
+                            | "ROLLUP"
+                            | "GRANT"
+                            | "CONSISTENT"
+                    )
                     && prev != "START")
         }
         "PRAGMA" | "EXPLAIN" => !next.is_empty() && prev != "AS",
@@ -315,9 +428,21 @@ pub fn script(sql: &str, kind: DbKind) -> Vec<Statement> {
         }
         return out;
     }
-    for p in statements(sql, &code, false, kind) {
-        let mut tokens = &code[p.range];
-        let unit = kind == DbKind::Oracle && is_unit(p.verb);
+    let cut = if kind == DbKind::MySql { delimited(sql) } else { None };
+    let pieces: Vec<(Vec<Token>, Verb)> = match cut {
+        Some(ranges) => ranges
+            .into_iter()
+            .map(|r| {
+                // The delimiter may have been cut off a word: END$$
+                let shift = |t: Token| Token { start: t.start + r.start, end: t.end + r.start, ..t };
+                (tokenize(&sql[r.clone()], kind).into_iter().filter(Token::is_code).map(shift).collect(), Verb::Other)
+            })
+            .collect(),
+        None => statements(sql, &code, false, kind).into_iter().map(|p| (code[p.range].to_vec(), p.verb)).collect(),
+    };
+    for (tokens, verb) in &pieces {
+        let mut tokens = &tokens[..];
+        let unit = kind == DbKind::Oracle && is_unit(*verb);
         while !unit
             && let [rest @ .., last] = tokens
             && last.kind == TokenKind::Semicolon
@@ -478,6 +603,35 @@ mod tests {
         assert_eq!(w("UPDATE t SET a = 1 WHERE b"), None);
         assert_eq!(w("INSERT INTO t VALUES (1) ON CONFLICT DO UPDATE SET a = 1"), None);
         assert_eq!(w("drop table t"), Some(Warning::Drop));
+    }
+
+    #[test]
+    fn mysql() {
+        let s = |sql: &'static str| -> Vec<&str> {
+            script(sql, DbKind::MySql).into_iter().map(|s| &sql[s.range]).collect()
+        };
+        let p = "create definer=`a`@`%` procedure p(x int) begin if x > 1 then select if(x, 1, 2); elseif x then set x = 1; end if; while x do set x = x - 1; end while; l: loop leave l; end loop; repeat set x = repeat('a', 2); until x end repeat; case x when 1 then select 1; else begin end; end case; end";
+        let all: &'static str = Box::leak(format!("select 1; {p}; select 2;").into_boxed_str());
+        assert_eq!(s(all), ["select 1", p, "select 2"]);
+        assert_eq!(
+            s("create trigger t before insert on a for each row if new.x then set new.y = 1; end if; select 2").len(),
+            2
+        );
+        assert_eq!(
+            s("create trigger t before insert on a for each row set new.x = if(new.x, 1, 2); select 2").len(),
+            2
+        );
+        assert_eq!(s("create function if not exists f() returns int deterministic return 1; select 2").len(), 2);
+        assert_eq!(
+            s(
+                "select 1;\nDELIMITER $$\ncreate procedure p() begin select 1; end$$\nselect '$$' $$\ndelimiter ;\nselect 3; select 4"
+            ),
+            ["select 1", "create procedure p() begin select 1; end", "select '$$'", "select 3", "select 4"]
+        );
+        assert_eq!(s("/*!40101 SET NAMES utf8 */;\nselect 1"), ["/*!40101 SET NAMES utf8 */", "select 1"]);
+        assert_eq!(s("begin; select 1; end").len(), 3);
+        assert!(crate::sql::format::format("DELIMITER //\nselect 1//", DbKind::MySql, &Default::default()).is_err());
+        assert!(crate::sql::minimize::minimize("DELIMITER //\nselect 1//", DbKind::MySql).is_err());
     }
 
     #[test]

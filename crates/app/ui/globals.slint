@@ -443,12 +443,6 @@ export struct QueryItem {
 }
 
 /// One dialog at a time.
-/// A type of database; not enabled: there is no driver yet.
-export struct KindItem {
-    name: string,
-    enabled: bool,
-}
-
 export struct RecentItem {
     /// The group that begins here, or empty.
     header: string,
@@ -468,7 +462,7 @@ export global ConnectState {
     in-out property <string> filter;
     /// An existing connection is changed: no list.
     in property <bool> editing;
-    in property <[KindItem]> kinds;
+    in property <[string]> kinds;
     /// 0 properties, 1 connection string
     in property <int> tab;
     in property <int> focus-request;

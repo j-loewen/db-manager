@@ -59,7 +59,7 @@ fn next_postgres(s: &str) -> Option<(TokenKind, usize)> {
     let c = s.chars().next()?;
     let has = |start: &str| s.get(..start.len()).is_some_and(|t| t.eq_ignore_ascii_case(start));
     Some(match c {
-        _ if has("e'") => (String, escaped(s)),
+        _ if has("e'") => (String, escaped(s, 2)),
         _ if has("u&'") => (String, quoted(s, 3, '\'', true)),
         _ if has("u&\"") => (Quoted, quoted(s, 3, '"', true)),
         '$' if s[1..].starts_with(|c: char| c.is_ascii_digit()) => (Param, run(s, 1, |c| c.is_ascii_digit())),
@@ -91,6 +91,47 @@ fn next_postgres(s: &str) -> Option<(TokenKind, usize)> {
 
 const OPERATOR: &str = "+-*/<>=~!@#%^&|`?";
 
+/// MySQL: `\` in texts, `"…"` is a text too, `--` needs a space after it.
+fn next_mysql(s: &str) -> Option<(TokenKind, usize)> {
+    use TokenKind::*;
+    let part = |c: char| c.is_alphanumeric() || matches!(c, '_' | '$');
+    let c = s.chars().next()?;
+    let after = s[c.len_utf8()..].chars().next();
+    Some(match c {
+        // Code in a comment, which runs from this version of the server on.
+        '/' if s.starts_with("/*!") || s.starts_with("/*M!") => (String, block_comment(s, false)),
+        '#' => (LineComment, run(s, 1, |c| !matches!(c, '\n' | '\r'))),
+        '-' if after == Some('-') && s[2..].starts_with(|c: char| !c.is_whitespace() && !c.is_control()) => {
+            (Operator, 1)
+        }
+        '\'' | '"' => (String, escaped(s, 1)),
+        'N' | 'n' | 'X' | 'x' | 'B' | 'b' if after == Some('\'') => (String, escaped(s, 2)),
+        // @'x', @`x`, @x, @@global.x
+        '@' if after == Some('`') => (Param, quoted(s, 2, '`', true)),
+        '@' if matches!(after, Some('\'' | '"')) => (Param, escaped(s, 2)),
+        '@' => {
+            let at = run(s, 0, |c| c == '@').min(2);
+            match run(s, at, |c| part(c) || c == '.') {
+                len if len == at => (Operator, 1),
+                len => (Param, len),
+            }
+        }
+        '?' => (Param, 1),
+        ':' if after == Some('=') => (Operator, 2),
+        ':' | '$' | '[' | ']' if c != '$' || !after.is_some_and(part) => (Operator, 1),
+        '&' if after == Some('&') => (Operator, 2),
+        _ if c.is_alphabetic() || matches!(c, '_' | '$') => {
+            let len = run(s, 0, part);
+            // _utf8mb4'text'
+            match s[len..].chars().next() {
+                Some('\'' | '"') if c == '_' => (String, len + escaped(&s[len..], 1)),
+                _ => (Word, len),
+            }
+        }
+        _ => return None,
+    })
+}
+
 /// The longest operator, by PostgreSQL's rules: it ends before a comment,
 /// and with + or - only if it holds one of the rarer signs.
 fn operator(s: &str) -> usize {
@@ -107,15 +148,16 @@ fn operator(s: &str) -> usize {
     len.max(1)
 }
 
-/// `E'it\'s'`
-fn escaped(s: &str) -> usize {
-    let mut chars = s.char_indices().skip(2).peekable();
+/// `E'it\'s'`, with the text from `open` on.
+fn escaped(s: &str, open: usize) -> usize {
+    let close = s[..open].chars().next_back().unwrap_or('\'');
+    let mut chars = s.char_indices().skip(open).peekable();
     while let Some((i, c)) = chars.next() {
         match c {
             '\\' => {
                 chars.next();
             }
-            '\'' if chars.next_if(|n| n.1 == '\'').is_none() => return i + 1,
+            c if c == close && chars.next_if(|n| n.1 == close).is_none() => return i + 1,
             _ => {}
         }
     }
@@ -175,13 +217,17 @@ fn next(s: &str, kind: DbKind) -> (TokenKind, usize) {
     {
         return found;
     }
+    if kind == DbKind::MySql
+        && let Some(found) = next_mysql(s)
+    {
+        return found;
+    }
     let mut chars = s.chars();
     let c = chars.next().unwrap_or(' ');
     let n = chars.next().unwrap_or('\0');
     match c {
         _ if c.is_whitespace() || c == '\u{feff}' => (Space, run(s, 0, |c| c.is_whitespace() || c == '\u{feff}')),
         '-' if n == '-' => (LineComment, s.find(['\n', '\r']).unwrap_or(s.len())),
-        '#' if kind == DbKind::MySql => (LineComment, s.find(['\n', '\r']).unwrap_or(s.len())),
         '/' if n == '*' => (BlockComment, block_comment(s, kind.nested_comments())),
         '\'' => (String, quoted(s, 1, '\'', true)),
         'N' | 'n' | 'X' | 'x' | 'B' | 'b' | 'E' | 'e' if n == '\'' => (String, quoted(s, 2, '\'', true)),
@@ -269,6 +315,23 @@ pub fn unquote(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn mysql() {
+        let t = |sql: &str| -> Vec<std::string::String> {
+            let all = super::tokenize(sql, super::DbKind::MySql);
+            all.iter().filter(|t| t.is_code()).map(|t| t.text(sql).to_string()).collect()
+        };
+        assert_eq!(
+            t("a--1 -- c\n# d\n'it\\'s''t' \"x\\\"y\" _utf8'z'"),
+            ["a", "-", "-", "1", "'it\\'s''t'", "\"x\\\"y\"", "_utf8'z'"]
+        );
+        assert_eq!(
+            t("@@global.x @v:=1 l:LOOP `a``b`@`%` ?"),
+            ["@@global.x", "@v", ":=", "1", "l", ":", "LOOP", "`a``b`", "@`%`", "?"]
+        );
+        assert_eq!(t("/*!40101 SET x */; /* no */ a$b&&c 0x1F"), ["/*!40101 SET x */", ";", "a$b", "&&", "c", "0x1F"]);
+    }
+
     #[test]
     fn postgres() {
         let t = |sql: &str| -> Vec<std::string::String> {

@@ -108,7 +108,9 @@ fn text_of(t: &TableInfo, part: &Part, kind: DbKind) -> Result<(String, &'static
         }
         None => {
             let mut sql = t.sql.clone();
-            let indexes = t.indexes.iter().filter(|i| !i.automatic).map(|i| &i.sql);
+            // MySQL has them in the CREATE TABLE.
+            let apart = |i: &&dbm_core::schema::IndexInfo| !i.automatic && kind != DbKind::MySql;
+            let indexes = t.indexes.iter().filter(apart).map(|i| &i.sql);
             // SQL Server wants a trigger alone in its batch.
             let end = if kind == DbKind::SqlServer { "\nGO\n\n" } else { ";\n\n" };
             for s in indexes.filter(|s| !s.is_empty()) {
@@ -199,7 +201,8 @@ fn facts(t: &TableInfo, part: &Part, kind: DbKind) -> Vec<StructureItem> {
         Some((_, name)) => {
             let Some(x) = t.triggers.iter().find(|x| x.name == *name) else { return Vec::new() };
             out.push(("Runs", trigger_events(kind, &x.sql)));
-            if kind.is_server() {
+            // MySQL cannot disable one.
+            if kind.is_server() && kind != DbKind::MySql {
                 out.push(("Enabled", if x.disabled { "no" } else { "yes" }.into()));
             }
         }
@@ -419,7 +422,7 @@ fn save_now(a: &mut App, id: i32, conn: &str, sql: String) {
         let main = all.iter().find(|s| !s.starts_with("DROP ")).cloned().unwrap_or_default();
         let Err(mut e) = s.change_structure(all).await else { return Ok(()) };
         let line = e.offset.and_then(|at| main.get(..at)).map(|s| s.matches('\n').count());
-        if kind == DbKind::Oracle && part.is_some() {
+        if matches!(kind, DbKind::Oracle | DbKind::MySql) && part.is_some() {
             put_back(&*s, &now, part, &old, &mut e.message).await;
         }
         Err((e.message, line))
@@ -453,8 +456,8 @@ fn save_now(a: &mut App, id: i32, conn: &str, sql: String) {
     });
 }
 
-/// Oracle keeps a trigger with errors, and an index dropped: what was there
-/// before comes back.
+/// Oracle keeps a trigger with errors; there and in MySQL what was dropped is
+/// gone at once: what was there before comes back.
 async fn put_back(
     s: &dyn dbm_drivers::Session,
     before: &TableInfo,
@@ -462,15 +465,18 @@ async fn put_back(
     old: &str,
     message: &mut String,
 ) {
+    let kind = s.kind();
     let all = match part {
         Some((ObjectKind::Index, _)) => vec![old.to_string()],
-        _ => replace(DbKind::Oracle, before, part, old).unwrap_or_default(),
+        _ => replace(kind, before, part, old).unwrap_or_default(),
     };
+    // In MySQL the old one is dropped already.
+    let all = all.into_iter().filter(|s| !s.starts_with("DROP ")).collect();
     // Fails also when nothing was changed yet, so what is there now counts.
     let _ = s.change_structure(all).await;
     let part = part.map(|p| (p.0, p.1.to_string()));
     let now = s.table(&before.full_name()).await.ok();
-    let back = now.and_then(|t| text_of(&t, &part, DbKind::Oracle).ok()).is_some_and(|t| t.0 == old);
+    let back = now.and_then(|t| text_of(&t, &part, kind).ok()).is_some_and(|t| t.0 == old);
     *message = message
         .replace("was created, but it has errors and cannot be used:", "has errors:")
         .replace("\nThe statements before this one were carried out.", "");
@@ -623,7 +629,7 @@ pub fn rename_table(a: &mut App, conn: &str, name: &str) {
         return a.notice("Save or discard the changes in this table first.", true);
     }
     // A server keeps the table in its schema; only the name is asked for.
-    let (schema, short) = if kind.is_server() { schema::split_name(name) } else { (None, name.to_string()) };
+    let (schema, short) = if kind.has_schemas() { schema::split_name(name) } else { (None, name.to_string()) };
     rename(a, conn, &format!("Rename table {name}"), &short, move |new| ddl::rename_table(kind, &old, new));
     // Tabs of the old name would point to nothing.
     let (conn, old) = (conn.to_string(), name.to_string());

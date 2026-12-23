@@ -3,6 +3,7 @@
 mod describe;
 mod wire;
 
+use crate::stop::Stop;
 use crate::{ApplyError, Capabilities, DatabaseInfo, DbError, Outcome, Result, ScriptOutcome, Session};
 use async_trait::async_trait;
 use dbm_core::edits::{Origin, Row};
@@ -18,7 +19,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::Mutex as AsyncMutex;
 use tokio::time::Instant;
-use wire::{Client, Part, Stop};
+use wire::{Client, Part};
 
 const KIND: DbKind = DbKind::Postgres;
 /// After so long without use it is checked whether the server is still there.

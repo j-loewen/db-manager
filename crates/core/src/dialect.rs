@@ -1,8 +1,7 @@
 use crate::value::{Value, hex, real};
 use serde::{Deserialize, Serialize};
 
-/// The database types DB Manager knows. All but
-/// MySQL have a driver; the SQL tools already know that one too.
+/// The database types DB Manager knows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum DbKind {
     #[default]
@@ -72,6 +71,12 @@ impl DbKind {
         self != DbKind::Sqlite
     }
 
+    /// Tables stand in schemas. MySQL's are its databases, and a connection
+    /// here is for one of them.
+    pub fn has_schemas(self) -> bool {
+        !matches!(self, DbKind::Sqlite | DbKind::MySql)
+    }
+
     /// A login is for one database and not for a server with several.
     pub fn one_database(self) -> bool {
         matches!(self, DbKind::Sqlite | DbKind::Oracle)
@@ -99,7 +104,7 @@ impl DbKind {
 
     /// A table as [`crate::schema::full_name`] writes it, in quotes.
     pub fn quote_table(self, full: &str) -> String {
-        if !self.is_server() {
+        if !self.has_schemas() {
             return self.quote(full);
         }
         match crate::schema::split_name(full) {
@@ -233,7 +238,21 @@ impl DbKind {
                 "jsonb",
                 "bytea",
             ],
-            DbKind::MySql => &[],
+            DbKind::MySql => &[
+                "int",
+                "int AUTO_INCREMENT",
+                "bigint",
+                "varchar(100)",
+                "text",
+                "decimal(18,2)",
+                "double",
+                "boolean",
+                "date",
+                "datetime",
+                "timestamp",
+                "json",
+                "blob",
+            ],
         }
     }
 
@@ -243,6 +262,7 @@ impl DbKind {
             DbKind::Sqlite => ("INTEGER", "TEXT"),
             DbKind::Oracle => ("NUMBER", "VARCHAR2(100 CHAR)"),
             DbKind::Postgres => ("integer", "text"),
+            DbKind::MySql => ("int", "varchar(100)"),
             _ => ("int", "nvarchar(100)"),
         }
     }

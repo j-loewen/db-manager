@@ -84,8 +84,8 @@ impl Connection {
     }
 
     pub fn needs_password(&self) -> bool {
-        // PostgreSQL can let someone in without one, and says when not.
-        let may_go_without = self.windows_login || self.kind == DbKind::Postgres;
+        // These can let someone in without one, and say when not.
+        let may_go_without = self.windows_login || matches!(self.kind, DbKind::Postgres | DbKind::MySql);
         self.kind.is_server() && !may_go_without && self.password.is_empty()
     }
 }

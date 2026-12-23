@@ -3,9 +3,11 @@
 //! caller's thread.
 
 pub mod mssql;
+pub mod mysql;
 pub mod oracle;
 pub mod postgres;
 pub mod sqlite;
+mod stop;
 
 use async_trait::async_trait;
 use dbm_core::edits::{Origin, Row};
@@ -145,11 +147,6 @@ fn address(server: &str, usual: u16) -> (String, u16) {
     (host.trim().trim_start_matches('[').trim_end_matches(']').to_string(), port)
 }
 
-/// Whether there is a driver for it.
-pub fn supported(kind: DbKind) -> bool {
-    matches!(kind, DbKind::Sqlite | DbKind::SqlServer | DbKind::Oracle | DbKind::Postgres)
-}
-
 /// Opens a connection.
 pub async fn connect(connection: &Connection) -> Result<Arc<dyn Session>> {
     match connection.kind {
@@ -157,7 +154,7 @@ pub async fn connect(connection: &Connection) -> Result<Arc<dyn Session>> {
         DbKind::SqlServer => Ok(Arc::new(mssql::MssqlSession::open(connection).await?)),
         DbKind::Oracle => Ok(Arc::new(oracle::OracleSession::open(connection).await?)),
         DbKind::Postgres => Ok(Arc::new(postgres::PostgresSession::open(connection).await?)),
-        other => Err(DbError::new(format!("{} is not supported yet.", other.label()))),
+        DbKind::MySql => Ok(Arc::new(mysql::MySqlSession::open(connection).await?)),
     }
 }
 

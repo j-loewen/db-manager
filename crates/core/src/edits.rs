@@ -166,6 +166,8 @@ impl Edits {
                 let first = table.columns.iter().find(|c| !c.generated || c.auto).or(table.columns.first());
                 let first = first.map(|c| kind.quote(&c.name)).unwrap_or_default();
                 format!("INSERT INTO {name} ({first}) VALUES (DEFAULT)")
+            } else if row.is_empty() && kind == DbKind::MySql {
+                format!("INSERT INTO {name} () VALUES ()")
             } else if row.is_empty() {
                 format!("INSERT INTO {name} DEFAULT VALUES")
             } else {
@@ -286,6 +288,32 @@ fn same_postgres(name: &str, column: &ColumnInfo, p: &str, key: bool, preview: b
     }
 }
 
+/// `column = value` for MySQL.
+fn same_mysql(
+    name: &str,
+    column: &ColumnInfo,
+    value: &Value,
+    params: &mut Vec<Value>,
+    key: bool,
+    preview: bool,
+) -> String {
+    let mut param = || {
+        params.push(value.clone());
+        DbKind::MySql.param(params.len())
+    };
+    let p = param();
+    match column.affinity {
+        _ if column.base_type().starts_with("float") => {
+            param();
+            crate::query::mysql_float(name, &p)
+        }
+        a if key || a.is_number() || a == Affinity::Binary => format!("{name} = {p}"),
+        _ if column.base_type() == "json" => format!("CAST({name} AS CHAR) = {p}"),
+        _ if preview => format!("{name} = {p}"),
+        _ => format!("{} = CAST({p} AS BINARY)", crate::query::mysql_bytes(name)),
+    }
+}
+
 /// `column = value` for SQL Server, by the column's type; None for types that
 /// cannot be compared.
 fn same_sqlserver(name: &str, column: &ColumnInfo, value: &Value, p: &str, key: bool, preview: bool) -> Option<String> {
@@ -346,7 +374,15 @@ fn condition(
                 let length = crate::query::postgres_length(&table.columns[col]);
                 parts.push(format!("{length} = {}", kind.param(params.len())));
             }
+            Value::Big { len, .. } if kind == DbKind::MySql => {
+                params.push(Value::Int(*len as i64));
+                parts.push(format!("LENGTH({name}) = {}", kind.param(params.len())));
+            }
             Value::Big { .. } => {}
+            _ if kind == DbKind::MySql => {
+                let column = &table.columns[col];
+                parts.push(same_mysql(&name, column, value, params, key.contains(&col), preview));
+            }
             _ if kind == DbKind::Postgres => {
                 params.push(value.clone());
                 let p = kind.param(params.len());

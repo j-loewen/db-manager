@@ -3,7 +3,7 @@
 
 use super::Unchanged;
 use super::batch::{Batch, batches, has_blocks};
-use super::minimize::can_touch;
+use super::minimize::{can_touch, no_delimiter};
 use super::split::{Verb, statements};
 use super::token::{Token, TokenKind, tokenize, unquote};
 use super::words::{Role, is_plain_name, is_reserved_in, roles};
@@ -151,9 +151,10 @@ impl Default for FormatOptions {
 
 /// Formats the text, or says why it was left alone.
 pub fn format(sql: &str, kind: DbKind, options: &FormatOptions) -> Result<String, Unchanged> {
-    if !matches!(kind, DbKind::SqlServer | DbKind::Oracle | DbKind::Postgres) {
+    if !matches!(kind, DbKind::SqlServer | DbKind::Oracle | DbKind::Postgres | DbKind::MySql) {
         return format_text(sql, kind, options);
     }
+    no_delimiter(sql, &tokenize(sql, kind), kind)?;
     by_batch(sql, kind, |text| {
         let code: Vec<Token> = tokenize(text, kind).into_iter().filter(Token::is_code).collect();
         if has_blocks(text, &code, kind) {
@@ -171,7 +172,10 @@ pub(super) fn by_batch(
     kind: DbKind,
     rewrite: impl Fn(&str) -> Result<String, Unchanged>,
 ) -> Result<String, Unchanged> {
-    let all = if kind == DbKind::Postgres { units(sql) } else { batches(sql, kind) };
+    let all = match kind {
+        DbKind::Postgres | DbKind::MySql => units(sql, kind),
+        _ => batches(sql, kind),
+    };
     if all.is_empty() {
         return Ok(sql.to_string());
     }
@@ -208,10 +212,9 @@ pub(super) fn by_batch(
     }
 }
 
-/// PostgreSQL has no batches; its functions and triggers stand apart from the
+/// PostgreSQL and MySQL have no batches; their functions and triggers stand apart from the
 /// statements between them.
-fn units(sql: &str) -> Vec<Batch> {
-    let kind = DbKind::Postgres;
+fn units(sql: &str, kind: DbKind) -> Vec<Batch> {
     let code: Vec<Token> = tokenize(sql, kind).into_iter().filter(Token::is_code).collect();
     let mut out: Vec<(Batch, bool)> = Vec::new();
     for p in statements(sql, &code, true, kind) {
@@ -280,6 +283,8 @@ struct Tok {
     star: bool,
     /// A sign, not an operator between two values.
     sign: bool,
+    /// The host of a MySQL login: root@localhost
+    host: bool,
 }
 
 fn cased(text: &str, case: Case) -> String {
@@ -334,6 +339,11 @@ fn prepare(sql: &str, kind: DbKind, o: &FormatOptions) -> Vec<Tok> {
             kind: t.kind,
             star: text == "*" && !operand_before,
             sign: matches!(text, "-" | "+" | "~") && !operand_before,
+            host: kind == DbKind::MySql
+                && text.starts_with('@')
+                && n > 1
+                && code[n - 2].end == t.start
+                && matches!(code[n - 2].kind, TokenKind::Word | TokenKind::Quoted | TokenKind::String),
             text: written,
             word,
             role,
@@ -348,6 +358,7 @@ fn prepare(sql: &str, kind: DbKind, o: &FormatOptions) -> Vec<Tok> {
         comments,
         star: false,
         sign: false,
+        host: false,
     });
     out
 }
@@ -362,6 +373,7 @@ fn wants_space(a: &Tok, b: &Tok, brackets: bool, commas: bool, operators: bool) 
         (_, Open) if b.text == "[" => false,
         (Open, _) | (_, Close) => brackets,
         (Comma, _) => commas,
+        _ if b.host => false,
         _ if a.sign || a.text == "::" || b.text == "::" => false,
         (_, Open) if matches!(a.role, Role::Function | Role::Type) => false,
         (Operator, _) if !a.star => operators,
@@ -699,6 +711,10 @@ impl<'a> Printer<'a> {
     fn head(&self, i: usize, start: usize) -> Option<(Head, usize)> {
         let (w, next) = (self.word(i), self.word(i + 1));
         let prev = if i > start { self.word(i - 1) } else { "" };
+        // WITH CHECK OPTION, WITH GRANT OPTION
+        if w == "OPTION" && matches!(prev, "CHECK" | "GRANT") {
+            return None;
+        }
         if w.is_empty() || self.t[i].role != Role::Keyword {
             // Words that are keywords only here.
             return match w {

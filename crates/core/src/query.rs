@@ -30,6 +30,63 @@ pub fn table_name(kind: DbKind, table: &TableInfo) -> String {
     }
 }
 
+/// Shapes of MySQL. They are shown as text, but a change would lose their
+/// reference system.
+pub fn is_shape(c: &ColumnInfo) -> bool {
+    matches!(
+        c.base_type().as_str(),
+        "geometry"
+            | "point"
+            | "linestring"
+            | "polygon"
+            | "multipoint"
+            | "multilinestring"
+            | "multipolygon"
+            | "geomcollection"
+            | "geometrycollection"
+    )
+}
+
+/// A text of MySQL without the rules of the column's language, where "a" is
+/// "A" and spaces at the end do not count.
+pub(crate) fn mysql_bytes(name: &str) -> String {
+    format!("CAST(CAST({name} AS CHAR) AS BINARY)")
+}
+
+/// `column op number` for MySQL's `float`, which is shown with six digits.
+pub(crate) fn mysql_float(name: &str, p: &str) -> String {
+    format!("ABS({name} - {p}) <= ABS({p}) * 1e-5")
+}
+
+fn mysql_filter(c: &ColumnInfo, filter: &Filter, params: &mut Vec<Value>) -> String {
+    let kind = DbKind::MySql;
+    let name = kind.quote(&c.name);
+    let mut param = |v: Value| {
+        params.push(v);
+        kind.param(params.len())
+    };
+    match filter {
+        Filter::Null => format!("{name} IS NULL"),
+        Filter::NotNull => format!("{name} IS NOT NULL"),
+        Filter::Compare("=", v @ Value::Real(_) | v @ Value::Int(_)) if c.base_type().starts_with("float") => {
+            param(v.clone());
+            mysql_float(&name, &param(v.clone()))
+        }
+        Filter::Compare(op, v) => format!("{} {op} {}", readable(kind, c), param(v.clone())),
+        Filter::Contains(t) => {
+            let shown = match c.affinity {
+                Affinity::Binary => format!("CONCAT('0x', HEX({name}))"),
+                _ if c.base_type() == "bit" => format!("CAST({name} + 0 AS CHAR)"),
+                _ => format!("CAST({} AS CHAR)", readable(kind, c)),
+            };
+            // A backslash means something else in every text.
+            let escaped = t.replace('|', "||").replace('%', "|%").replace('_', "|_");
+            let p = param(Value::Text(format!("%{escaped}%")));
+            format!("{shown} LIKE {p} COLLATE utf8mb4_general_ci ESCAPE '|'")
+        }
+    }
+}
+
 /// Types whose values can be very long and that are cut by the server.
 pub(crate) fn is_long(kind: DbKind, c: &ColumnInfo) -> bool {
     if kind == DbKind::Oracle {
@@ -37,6 +94,10 @@ pub(crate) fn is_long(kind: DbKind, c: &ColumnInfo) -> bool {
     }
     if kind == DbKind::Postgres {
         return !is_short(c);
+    }
+    if kind == DbKind::MySql {
+        let base = c.base_type();
+        return base == "json" || base.ends_with("text") || base.ends_with("blob");
     }
     matches!(c.base_type().as_str(), "text" | "ntext" | "image" | "xml" | "json")
         || c.type_name.to_lowercase().ends_with("(max)")
@@ -134,7 +195,7 @@ fn postgres_filter(c: &ColumnInfo, filter: &Filter, params: &mut Vec<Value>) -> 
 /// The columns of a page that are followed by their length at the end of the
 /// row, so that the driver can tell a shortened value from a whole one.
 pub fn long_columns(kind: DbKind, table: &TableInfo) -> Vec<usize> {
-    if !matches!(kind, DbKind::SqlServer | DbKind::Oracle | DbKind::Postgres) {
+    if kind == DbKind::Sqlite {
         return Vec::new();
     }
     (0..table.columns.len()).filter(|&i| is_long(kind, &table.columns[i])).collect()
@@ -181,6 +242,13 @@ pub(crate) fn readable(kind: DbKind, c: &ColumnInfo) -> String {
     let name = kind.quote(&c.name);
     if kind == DbKind::Oracle {
         return readable_oracle(name, c);
+    }
+    if kind == DbKind::MySql {
+        return match c.base_type().as_str() {
+            "json" => format!("CAST({name} AS CHAR)"),
+            _ if is_shape(c) => format!("ST_AsText({name})"),
+            _ => name,
+        };
     }
     if kind != DbKind::SqlServer {
         return name;
@@ -275,6 +343,10 @@ impl TableQuery {
                 parts.push(postgres_filter(column, filter, params));
                 continue;
             }
+            if kind == DbKind::MySql {
+                parts.push(mysql_filter(column, filter, params));
+                continue;
+            }
             let name = readable(kind, column);
             parts.push(match filter {
                 Filter::Null => format!("{name} IS NULL"),
@@ -315,6 +387,12 @@ impl TableQuery {
             for i in long_columns(kind, &self.table) {
                 let c = &self.table.columns[i];
                 let (name, e) = (kind.quote(&c.name), readable(kind, c));
+                if kind == DbKind::MySql {
+                    let length = format!("LENGTH({name})");
+                    cols[i] = format!("CASE WHEN {length} > {BIG} THEN LEFT({e}, 128) ELSE {e} END AS {name}");
+                    cols.push(length);
+                    continue;
+                }
                 if kind == DbKind::Postgres {
                     let length = postgres_length(c);
                     let (start, whole) = match c.base_type().as_str() {
@@ -347,7 +425,7 @@ impl TableQuery {
         let mut order: Vec<String> = Vec::new();
         // A name alone would mean the shortened value there.
         let by_name = |c: &ColumnInfo| match kind {
-            DbKind::Postgres => format!("{}.{}", table_name(kind, &self.table), kind.quote(&c.name)),
+            DbKind::Postgres | DbKind::MySql => format!("{}.{}", table_name(kind, &self.table), kind.quote(&c.name)),
             _ => kind.quote(&c.name),
         };
         if let Some((col, desc)) = self.sort {
@@ -355,6 +433,11 @@ impl TableQuery {
             let mut by = by_name(column);
             if kind == DbKind::Postgres && no_order(column) {
                 by.push_str("::text");
+            }
+            if kind == DbKind::MySql && is_long(kind, column) && column.base_type() != "json" {
+                // Compares only the start anyway, and runs out of memory
+                // with the whole.
+                by = format!("LEFT({by}, 1000)");
             }
             if kind == DbKind::Oracle && is_long(kind, column) {
                 by = format!("DBMS_LOB.SUBSTR({by}, 500, 1)");

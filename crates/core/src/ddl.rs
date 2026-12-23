@@ -33,6 +33,11 @@ fn default(kind: DbKind, text: &str) -> String {
         || (kind.is_server()
             && t.ends_with(')')
             && t.split('(').next().is_some_and(|f| !f.is_empty() && f.chars().all(|c| c.is_alphanumeric() || c == '_')));
+    // MySQL takes other functions than this one only in brackets.
+    if sql && kind == DbKind::MySql && t.ends_with(')') && !t.starts_with(['(', '\'']) {
+        let now = ["NOW(", "CURRENT_TIMESTAMP("].iter().any(|f| word.starts_with(f));
+        return if now { t.to_string() } else { format!("({t})") };
+    }
     if sql { t.to_string() } else { kind.literal(&crate::Value::text(t)) }
 }
 
@@ -108,7 +113,7 @@ pub fn add_column(kind: DbKind, table: &str, c: &NewColumn) -> Result<String, St
             return Err("A column that must not be NULL needs a default for the existing rows.".into());
         }
     }
-    if matches!(kind, DbKind::SqlServer | DbKind::Oracle | DbKind::Postgres) {
+    if kind != DbKind::Sqlite {
         let sql = column(kind, c, c.key);
         return Ok(format!("ALTER TABLE {} ADD {sql}", kind.quote_table(table)));
     }
@@ -158,7 +163,7 @@ pub fn rename_table(kind: DbKind, from: &str, to: &str) -> Result<String, String
 pub fn drop_object(kind: DbKind, o: &ObjectInfo) -> String {
     let what = o.kind.word().to_uppercase();
     match o.kind {
-        ObjectKind::Index if kind == DbKind::SqlServer => {
+        ObjectKind::Index if matches!(kind, DbKind::SqlServer | DbKind::MySql) => {
             format!("DROP INDEX {} ON {}", kind.quote(&o.name), kind.quote_table(&o.parent))
         }
         ObjectKind::Trigger if kind == DbKind::Postgres => {
@@ -285,6 +290,24 @@ mod tests {
             add_column(k, "public.t", &c).unwrap(),
             "ALTER TABLE \"public\".\"t\" ADD \"at\" timestamptz DEFAULT now()"
         );
+    }
+
+    #[test]
+    fn mysql() {
+        let k = DbKind::MySql;
+        let c = |n: &str, t: &str, d: &str| NewColumn {
+            name: n.into(),
+            type_name: t.into(),
+            default: d.into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            add_column(k, "a.b", &c("X", "datetime", "now()")).unwrap(),
+            "ALTER TABLE `a.b` ADD `X` datetime DEFAULT now()"
+        );
+        assert!(add_column(k, "t", &c("u", "char(36)", "uuid()")).unwrap().ends_with("DEFAULT (uuid())"));
+        let o = ObjectInfo { kind: ObjectKind::Index, name: "i".into(), parent: "t".into(), ..Default::default() };
+        assert_eq!(drop_object(k, &o), "DROP INDEX `i` ON `t`");
     }
 
     #[test]

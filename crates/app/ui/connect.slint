@@ -178,11 +178,10 @@ component Properties inherits VerticalLayout {
             spacing: 4px;
             alignment: start;
             for kind[i] in ConnectState.kinds: ToolButton {
-                text: kind.name;
+                text: kind;
                 show-icon: false;
                 framed: i == ConnectState.kind;
                 checked: i == ConnectState.kind;
-                enabled: kind.enabled;
                 clicked => { root.clicked(); ConnectState.kind = i; }
             }
         }
@@ -203,7 +202,7 @@ component Properties inherits VerticalLayout {
         label: "Server";
         Input {
             text <=> ConnectState.server;
-            placeholder: oracle ? "host or host:port; the usual port is 1521" : ConnectState.kind == 3 ? "host or host:port; the usual port is 5432" : "host, host,port or host\\instance";
+            placeholder: oracle ? "host or host:port; the usual port is 1521" : ConnectState.kind == 3 ? "host or host:port; the usual port is 5432" : ConnectState.kind == 4 ? "host or host:port; the usual port is 3306" : "host, host,port or host\\instance";
             property <int> wanted: focus-request;
             changed wanted => { self.focus(); }
             init => { if (focus-first) { self.focus(); } }
