@@ -303,7 +303,9 @@ fn wire(ui: &MainWindow) {
     s.on_export(|| with(export_ui::current));
     s.on_import(|| with(import_ui::current));
 
-    ui.global::<ImportState>().on_changed(|i| with(|a| import_ui::changed(a, i)));
+    let s = ui.global::<ImportState>();
+    s.on_changed(|i| with(|a| import_ui::changed(a, i)));
+    s.on_numbers_toggled(|| with(import_ui::toggle_numbers));
 
     let s = ui.global::<EditorState>();
     s.on_resized(|c, l, w, h| with(|a| editor_ui::resized(a, c, l, w, h)));

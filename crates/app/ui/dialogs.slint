@@ -239,6 +239,15 @@ component ImportDialog inherits Dialog {
             }
         }
     }
+    if ImportState.numbers != "": HorizontalLayout {
+        alignment: start;
+        CheckBox {
+            text: ImportState.numbers;
+            enabled: ImportState.numbers-possible && !DialogState.busy;
+            checked <=> ImportState.numbers-on;
+            toggled => { ImportState.numbers-toggled(); }
+        }
+    }
     if ImportState.note != "": Text { text: ImportState.note; color: Theme.text-secondary; wrap: word-wrap; }
     if ImportState.missing != "" || ImportState.progress != "": Text {
         text: ImportState.progress != "" ? ImportState.progress : ImportState.missing;

@@ -573,7 +573,13 @@ export global ImportState {
     in property <string> missing;
     /// While rows are written: how many are.
     in property <string> progress;
+    /// The switch for the column that the database numbers; empty: there is none.
+    in property <string> numbers;
+    /// The file has a column for it.
+    in property <bool> numbers-possible;
+    in-out property <bool> numbers-on;
     callback changed(int);
+    callback numbers-toggled();
 }
 
 export global SettingsState {

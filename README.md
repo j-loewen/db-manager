@@ -75,8 +75,9 @@ SQL Server, Oracle, PostgreSQL and MySQL.
   is held in memory.
 - Import: SQL files may have `INSERT … VALUES` with plain values for one table; other
   statements in them are not run.
-- Import: when a column that is numbered by the database gets the numbers of the file, the
-  server goes on after them. Only Oracle does not; there, `ALTER TABLE … MODIFY … GENERATED
+- Import: a column that is numbered by the database (IDENTITY and the like) can keep the
+  numbers of the file. A switch in the dialog does that; for SQL Server it is
+  `IDENTITY_INSERT`, which needs the right to alter the table. The server goes on after them. Only Oracle does not; there, `ALTER TABLE … MODIFY … GENERATED
   BY DEFAULT AS IDENTITY (START WITH LIMIT VALUE)` does it.
 - The type or constraints of an existing column cannot be changed here.
 - SQL Server: test servers often have a certificate that Windows does not

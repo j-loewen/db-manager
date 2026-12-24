@@ -554,3 +554,23 @@ async fn importing() {
     assert_eq!((e.rows, s.count(&q).await.unwrap()), (Some((1, 3)), 0), "{e:?}");
     assert!(e.message.contains("no three"));
 }
+
+#[tokio::test]
+async fn importing_with_and_without_identity_insert() {
+    let Some(s) = session("ident").await else { return };
+    ok(&s, "CREATE TABLE ident.t (Id int IDENTITY(1,1) PRIMARY KEY, Name nvarchar(20) NOT NULL)").await;
+    let q = query(&s, "ident.t").await;
+    let file = ImportFile::read("Id,Name\n10,a\n20,b\n".into(), "csv").unwrap();
+    let keep = Import::new(s.kind(), q.table.clone(), file);
+    assert_eq!(s.insert(keep.clone().rows()).await.unwrap(), 2);
+    // New numbers go on after the highest; IDENTITY_INSERT is off again.
+    let mut new = keep.clone();
+    new.maps[0].source = Default::default();
+    assert_eq!(s.insert(new.rows()).await.unwrap(), 2);
+    ok(&s, "INSERT INTO ident.t (Name) VALUES ('c')").await;
+    let all: Vec<String> = rows(&s, &q).await.iter().map(|r| text(&r.values)).collect();
+    assert_eq!(all, ["10|a", "20|b", "21|a", "22|b", "23|c"]);
+    // Also after a failure.
+    assert_eq!(s.insert(keep.rows()).await.unwrap_err().rows, Some((1, 1)));
+    ok(&s, "INSERT INTO ident.t (Name) VALUES ('d')").await;
+}

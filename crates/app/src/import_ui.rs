@@ -3,6 +3,7 @@
 
 use crate::state::*;
 use crate::*;
+use dbm_core::DbKind;
 use dbm_core::import::{Import, ImportFile, Source, has_default, is_automatic, is_required};
 use dbm_drivers::Session;
 use slint::{Model, ModelRc, SharedString, VecModel};
@@ -16,6 +17,8 @@ pub struct Importing {
     conn: String,
     import: Import,
     session: Arc<dyn Session>,
+    /// The column of the file with the numbers for the automatic column.
+    numbers: Option<usize>,
     /// While it writes: shows how far it is.
     timer: Option<slint::Timer>,
 }
@@ -103,7 +106,7 @@ fn read(a: &mut App, conn: &str, name: &str, path: PathBuf) {
             let title = format!("Import into {}", import.table.full_name());
             let action = format!("Import {}", rows(import.file.count));
             dialogs::open(a, "import", &title, &text, &action);
-            a.import = Some(Importing { conn, import, session, timer: None });
+            a.import = Some(Importing { conn, import, session, numbers: None, timer: None });
             a.dialog.accept = Some(Box::new(start));
             show(a);
         }
@@ -112,12 +115,42 @@ fn read(a: &mut App, conn: &str, name: &str, path: PathBuf) {
 }
 
 /// Fills the dialog.
-fn show(a: &App) {
-    let Some(i) = &a.import else { return };
+fn show(a: &mut App) {
+    let Some(i) = &mut a.import else { return };
+    i.numbers = numbered(&i.import).and_then(|n| file_column(&i.import, n));
     let columns: Vec<ImportColumn> = (0..i.import.maps.len()).map(|n| column(&i.import, n)).collect();
     a.ui().global::<ImportState>().set_columns(ModelRc::new(VecModel::from(columns)));
     a.ui().global::<ImportState>().set_progress(Default::default());
     check(a);
+}
+
+/// The line of the column that the database numbers.
+fn numbered(i: &Import) -> Option<usize> {
+    i.maps.iter().position(|m| is_automatic(i.kind, &i.table, m.column))
+}
+
+fn file_column(i: &Import, line: usize) -> Option<usize> {
+    if let Source::File(f) = i.maps[line].source { Some(f) } else { None }
+}
+
+/// The text of the switch for it.
+fn numbers_text(kind: DbKind, column: &str) -> String {
+    match kind {
+        DbKind::SqlServer => format!("Keep the numbers of the file for {column} (IDENTITY_INSERT)"),
+        _ => format!("Keep the numbers of the file for {column}"),
+    }
+}
+
+/// The automatic column gets the numbers of the file, or new ones.
+pub fn toggle_numbers(a: &mut App) {
+    let ui = a.ui();
+    let on = ui.global::<ImportState>().get_numbers_on();
+    let columns = ui.global::<ImportState>().get_columns();
+    let Some(i) = &a.import else { return };
+    let (Some(line), Some(file)) = (numbered(&i.import), i.numbers) else { return };
+    let Some(row) = columns.row_data(line) else { return };
+    columns.set_row_data(line, ImportColumn { source: if on { file as i32 + 2 } else { 0 }, ..row });
+    changed(a, line as i32);
 }
 
 /// One line of the dialog.
@@ -174,6 +207,9 @@ pub fn changed(a: &mut App, line: i32) {
             m.source = Source::Fixed;
         }
     }
+    if numbered(&i.import) == Some(n) {
+        i.numbers = file_column(&i.import, n).or(i.numbers);
+    }
     let new = column(&i.import, n);
     // The same list again would close the open one.
     columns.set_row_data(n, ImportColumn { sources: now.sources, ..new });
@@ -190,7 +226,7 @@ fn list(names: &[&str]) -> String {
 
 /// What is missing, and what is good to know.
 fn check(a: &App) {
-    let Some(Importing { import: i, .. }) = &a.import else { return };
+    let Some(Importing { import: i, numbers: known, .. }) = &a.import else { return };
     let named = |f: &dyn Fn(&dbm_core::import::Mapping) -> bool| -> Vec<&str> {
         i.maps.iter().filter(|m| f(m)).map(|m| i.table.columns[m.column].name.as_str()).collect()
     };
@@ -215,15 +251,17 @@ fn check(a: &App) {
     if !unused.is_empty() {
         note.push(format!("Not used from the file: {}.", list(&unused)));
     }
-    let numbers = named(&|m| from_file(m) && is_automatic(i.kind, &i.table, m.column));
-    if !numbers.is_empty() {
-        note.push(format!(
-            "{} takes the numbers of the file. If the table has them already, choose \"Automatic number\".",
-            list(&numbers)
-        ));
-    }
     let ui = a.ui();
     let state = ui.global::<ImportState>();
+    let line = numbered(i);
+    let on = line.is_some_and(|n| file_column(i, n).is_some());
+    let text_of = |n: usize| numbers_text(i.kind, &i.table.columns[i.maps[n].column].name);
+    state.set_numbers(line.map(text_of).unwrap_or_default().into());
+    state.set_numbers_possible(known.is_some());
+    state.set_numbers_on(on);
+    if on {
+        note.push("If the table has these numbers already, turn that off to get new ones.".into());
+    }
     state.set_missing(text.join("\n").into());
     state.set_note(note.join(" ").into());
 }
@@ -307,7 +345,6 @@ fn progress(a: &App, done: &AtomicU64, total: u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dbm_core::DbKind;
     use dbm_core::schema::{ColumnInfo, Identity, ObjectKind, TableInfo};
 
     #[test]
@@ -342,6 +379,8 @@ mod tests {
         let (b, c) = (column(&i, 2), column(&i, 3));
         assert_eq!((b.required, b.source, b.problem.as_str()), (true, 0, "needs a value"));
         assert_eq!((c.source, c.sources.row_count(), c.sample.as_str(), c.hint.as_str()), (2, 4, "2", "NULL"));
+        assert_eq!((numbered(&i), file_column(&i, 0), file_column(&i, 3)), (Some(0), None, Some(0)));
+        assert!(numbers_text(DbKind::SqlServer, "Id").contains("IDENTITY_INSERT"));
         assert_eq!(list(&["a"; 12]), "a, a, a, a, a, a, a, a, a, a and 2 more");
     }
 }
