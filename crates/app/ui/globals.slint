@@ -580,6 +580,9 @@ export global ImportState {
     in-out property <bool> numbers-on;
     callback changed(int);
     callback numbers-toggled();
+    /// Rows that fail are left out.
+    in-out property <bool> skip;
+    callback skip-toggled();
 }
 
 export global SettingsState {

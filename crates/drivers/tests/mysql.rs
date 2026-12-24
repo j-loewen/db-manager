@@ -16,7 +16,7 @@ use dbm_core::schema::{Identity, ObjectKind};
 use dbm_core::sql::format::{FormatOptions, format};
 use dbm_core::sql::minimize::minimize;
 use dbm_core::{Connection, DbKind, Value};
-use dbm_drivers::{Session, connect};
+use dbm_drivers::{Session, connect, insert_or_skip};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -876,5 +876,9 @@ async fn importing() {
     let e = s.insert(Import::new(KIND, q.table.clone(), file).rows()).await.unwrap_err();
     assert_eq!((e.rows, s.count(&q).await.unwrap()), (Some((3, 3)), 2));
     assert!(e.kept && e.message.contains("no transactions"), "{e:?}");
+    let file = ImportFile::read("id,name\n3,a\n4,b\n1,c\n5,d\n".into(), "csv").unwrap();
+    let import = Import { skip: true, ..Import::new(KIND, q.table.clone(), file) };
+    assert_eq!(insert_or_skip(&s, import.rows(), &Default::default()).await.unwrap(), 3);
+    assert_eq!(s.count(&q).await.unwrap(), 5);
     end(&s, "dbmt_imp").await;
 }

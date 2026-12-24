@@ -563,6 +563,47 @@ impl Client {
         }
     }
 
+    /// Runs an INSERT for each of these rows in a transaction of its own, all
+    /// sent in one go; for each why it failed. Fewer when it was stopped.
+    pub async fn insert_each(&mut self, sql: &str, rows: &[Vec<Value>]) -> Result<Vec<Option<String>>> {
+        if self.stop.is_set() {
+            return Err(cancelled());
+        }
+        if self.dead {
+            return Err(DbError::new("The connection is closed."));
+        }
+        let out = &mut self.output;
+        out.clear();
+        for row in rows {
+            let built = frontend::parse("", sql, [], out)
+                .and_then(|()| bind(row, out))
+                .and_then(|()| frontend::execute("", 0, out));
+            built.map_err(|e| DbError::new(e.to_string()))?;
+            frontend::sync(out);
+        }
+        self.send().await?;
+        let mut results = Vec::new();
+        let mut failed = None;
+        for _ in rows {
+            loop {
+                match self.receive().await? {
+                    Message::ErrorResponse(e) => {
+                        let e = server_error(e.fields(), sql);
+                        self.dead |= e.fatal;
+                        failed.get_or_insert(e.error.message);
+                    }
+                    Message::ReadyForQuery(r) => {
+                        self.status = r.status();
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+            results.push(failed.take());
+        }
+        Ok(results)
+    }
+
     /// Reads until the server is ready again.
     async fn answer(
         &mut self,

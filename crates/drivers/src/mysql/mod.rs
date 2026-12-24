@@ -5,7 +5,8 @@ mod wire;
 
 use crate::stop::Stop;
 use crate::{
-    ApplyError, Capabilities, DatabaseInfo, DbError, InsertError, InsertResult, Outcome, Result, ScriptOutcome, Session,
+    ApplyError, Capabilities, DatabaseInfo, DbError, EachResult, InsertError, InsertResult, Outcome, Result,
+    ScriptOutcome, Session,
 };
 use async_trait::async_trait;
 use dbm_core::edits::{Origin, Row, insert_into};
@@ -362,7 +363,11 @@ impl Session for MySqlSession {
             if let Err(e) = &mut result {
                 let kept = rollback(c).await;
                 e.kept = !kept.is_empty();
-                e.message.push_str(kept);
+                e.fatal |= c.dead;
+                // Else the rows before were meant to stay.
+                if !rows.more {
+                    e.message.push_str(kept);
+                }
             }
             if !c.dead && c.batch(&set(&mode)).await.is_err() {
                 c.dead = true;
@@ -370,6 +375,38 @@ impl Session for MySqlSession {
             Ok(result)
         };
         self.call(work).await?
+    }
+
+    async fn insert_each(&self, mut rows: NewRows) -> EachResult {
+        self.check_writable()?;
+        let head = insert_into(KIND, &rows.table, &rows.columns);
+        let batch = rows.batch(usize::MAX, usize::MAX).map_err(|e| InsertError::reading(&rows, e))?;
+        let work = async |c: &mut Client| {
+            let mode = c.mode.clone();
+            let set = |mode: &str| format!("SET SESSION sql_mode = {}", wire::text(mode));
+            c.batch(&set(&format!("{mode},STRICT_ALL_TABLES,NO_AUTO_VALUE_ON_ZERO"))).await?;
+            let mut results = Vec::new();
+            for row in &batch {
+                let values: Vec<String> = row.iter().map(|v| KIND.literal(v)).collect();
+                let sql = format!("{head} ({})", values.join(", "));
+                let result = c.execute(&sql, &[], Want::ALL, &mut |_| Ok(())).await;
+                if c.stop.is_set() || c.dead {
+                    match result {
+                        Ok(_) => results.push(None),
+                        Err(e) if c.dead && results.is_empty() => return Err(e),
+                        Err(_) => {}
+                    }
+                    break;
+                }
+                results.push(result.err().map(|e| e.message));
+            }
+            c.settle().await;
+            if !c.dead && c.batch(&set(&mode)).await.is_err() {
+                c.dead = true;
+            }
+            Ok(results)
+        };
+        Ok(self.call(work).await?)
     }
 
     /// Every such statement is permanent at once; the server knows no other

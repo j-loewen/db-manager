@@ -53,6 +53,9 @@ pub struct ImportFile {
     source: Arc<Source>,
     pub columns: Vec<FileColumn>,
     pub count: u64,
+    /// How many of them cannot be read, and the first of those.
+    pub bad: u64,
+    pub first_bad: Option<RowError>,
     /// The first rows, to show them.
     pub first: Vec<Vec<Cell>>,
     /// Numbers have a decimal comma.
@@ -98,10 +101,19 @@ impl ImportFile {
         }
         let columns = s.names.iter().map(|n| FileColumn { name: n.clone(), ..Default::default() }).collect();
         let comma = format == Format::Csv && s.separator == b';';
-        let mut file = ImportFile { source: Arc::new(s), columns, count: 0, first: Vec::new(), comma };
+        let mut file =
+            ImportFile { source: Arc::new(s), columns, count: 0, bad: 0, first_bad: None, first: Vec::new(), comma };
         for row in file.rows() {
-            let row = row?;
             file.count += 1;
+            let row = match row {
+                Ok(row) => row,
+                Err(e) if e.last => return Err(e.to_string()),
+                Err(e) => {
+                    file.bad += 1;
+                    file.first_bad.get_or_insert(e);
+                    continue;
+                }
+            };
             for (c, v) in file.columns.iter_mut().zip(&row) {
                 c.nulls += u64::from(*v == Cell::Null);
                 c.blanks += u64::from(v.is_blank());
@@ -118,7 +130,23 @@ impl ImportFile {
     }
 }
 
-/// The rows of a file in order. After an error it ends.
+/// A row that cannot be read.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RowError {
+    /// From 1.
+    pub number: u64,
+    pub message: String,
+    /// What comes after it cannot be read either.
+    pub last: bool,
+}
+
+impl std::fmt::Display for RowError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Row {} of the file: {}", self.number, self.message)
+    }
+}
+
+/// The rows of a file in order.
 pub struct FileRows {
     source: Arc<Source>,
     at: usize,
@@ -128,21 +156,24 @@ pub struct FileRows {
 }
 
 impl Iterator for FileRows {
-    type Item = Result<Vec<Cell>, String>;
+    type Item = Result<Vec<Cell>, RowError>;
 
     fn next(&mut self) -> Option<Self::Item> {
         self.number += 1;
         let s = &self.source;
+        let before = self.at;
         let row = match s.format {
             Format::Csv => s.csv_row(&mut self.at),
             Format::Json => s.json_row(&mut self.at),
             Format::Sql => s.sql_row(&mut self.at, &mut self.more),
         };
-        if matches!(row, Err(_) | Ok(None)) {
+        // A line of a CSV file with too many or too few values ends as others.
+        let last = row.is_err() && !(s.format == Format::Csv && s.csv_record(&mut before.clone()).is_ok());
+        if last || matches!(row, Ok(None)) {
             self.at = usize::MAX;
         }
         let number = self.number;
-        row.transpose().map(|r| r.map_err(|e| format!("Row {number} of the file: {e}")))
+        row.transpose().map(|r| r.map_err(|message| RowError { number, message, last }))
     }
 }
 
@@ -752,8 +783,11 @@ mod tests {
         assert_eq!(read("a\r\n1\r\n\r\n2", "csv").1, [[p("1")], [Cell::Null], [p("2")]]);
         assert_eq!(read("sep=|\r\na,b|c\r\n1|2", "txt").1, [[p("1"), p("2")]]);
         assert_eq!(read("a\tb\n1\t2,5\t\n", "tsv").1, [[p("1"), p("2,5")]]);
+        // A line that does not fit can be left out.
+        let f = ImportFile::read("a,b\n1,2\n1,2,3\n3,4\n5\n".into(), "csv").unwrap();
+        assert_eq!((f.count, f.bad, f.first.len(), f.rows().count()), (4, 2, 2, 4));
         assert_eq!(
-            fails("a,b\n1,2\n1,2,3", "csv"),
+            f.first_bad.unwrap().to_string(),
             "Row 2 of the file: it has 3 values, but the first line names 2 columns."
         );
         assert!(fails("a,b\n1,\"2\n", "csv").contains("never closed"));

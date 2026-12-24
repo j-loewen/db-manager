@@ -217,6 +217,17 @@ pub fn cell(a: &mut App) {
     }
 }
 
+/// A longer text to read, which can be saved to a file.
+pub fn report(a: &mut App, title: &str, text: &str, report: String) {
+    open(a, "cell", title, "", "");
+    let affinity = Affinity::Text;
+    a.cell =
+        Some(CellEdit { tab: -1, row: 0, col: 0, affinity, text: String::new(), value: Value::Null, touched: false });
+    a.ui().global::<DialogState>().set_read_only(true);
+    show_value(a, Value::Text(report));
+    a.ui().global::<DialogState>().set_text(text.into());
+}
+
 fn show_value(a: &mut App, value: Value) {
     const MAX_HEX: usize = 4096;
     let ui = a.ui();

@@ -6,8 +6,11 @@ pub mod mssql;
 pub mod mysql;
 pub mod oracle;
 pub mod postgres;
+mod skip;
 pub mod sqlite;
 mod stop;
+
+pub use skip::{Skipped, insert_or_skip};
 
 use async_trait::async_trait;
 use dbm_core::edits::{Origin, Row};
@@ -113,18 +116,25 @@ pub struct InsertError {
     pub cancelled: bool,
     /// The table's engine has no transactions: the rows before stay.
     pub kept: bool,
+    /// It has nothing to do with the rows: others would fail too.
+    pub fatal: bool,
 }
 
 impl From<DbError> for InsertError {
     fn from(e: DbError) -> Self {
-        InsertError { message: e.message, cancelled: e.cancelled, ..Default::default() }
+        InsertError { message: e.message, cancelled: e.cancelled, fatal: true, ..Default::default() }
     }
 }
 
 impl InsertError {
     /// One of `count` rows after the first `done`.
     fn at(done: u64, count: usize, e: DbError) -> Self {
-        InsertError { rows: Some((done + 1, done + count as u64)), ..e.into() }
+        InsertError { rows: Some((done + 1, done + count as u64)), ..InsertError::commit(e) }
+    }
+
+    /// Some keys are only checked at the end, so a row may be the reason.
+    fn commit(e: DbError) -> Self {
+        InsertError { fatal: false, ..e.into() }
     }
 
     /// The file could not be read on, or the user stopped it.
@@ -133,6 +143,7 @@ impl InsertError {
     }
 }
 
+type EachResult = std::result::Result<Vec<Option<String>>, InsertError>;
 pub type InsertResult = std::result::Result<u64, InsertError>;
 
 /// About as many bytes are sent at once.
@@ -163,6 +174,9 @@ pub trait Session: Send + Sync {
     async fn apply(&self, changes: Vec<(Origin, Statement)>) -> std::result::Result<(), ApplyError>;
     /// Adds all rows or none; the number of rows.
     async fn insert(&self, rows: NewRows) -> InsertResult;
+    /// Adds each of these few rows by itself; for each why it failed, if it
+    /// did. There are fewer results than rows when it was stopped.
+    async fn insert_each(&self, rows: NewRows) -> EachResult;
     /// Runs statements that change the structure, all or none.
     async fn change_structure(&self, sql: Vec<String>) -> Result<()>;
     async fn run(&self, script: String, limit: usize) -> Result<ScriptOutcome>;

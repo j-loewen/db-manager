@@ -1,7 +1,8 @@
 //! SQL Server, with Microsoft's own TDS client.
 
 use crate::{
-    ApplyError, Capabilities, DatabaseInfo, DbError, InsertError, InsertResult, Outcome, Result, ScriptOutcome, Session,
+    ApplyError, Capabilities, DatabaseInfo, DbError, EachResult, InsertError, InsertResult, Outcome, Result,
+    ScriptOutcome, Session,
 };
 use async_trait::async_trait;
 use dbm_core::edits::{Origin, Row, insert};
@@ -575,7 +576,7 @@ impl Session for MssqlSession {
                 read(client, cancel, "COMMIT TRANSACTION", &[], true).await?;
                 Ok(done)
             };
-            let result = result.await;
+            let mut result: InsertResult = result.await;
             let mut end = String::new();
             if result.is_err() {
                 end.push_str("IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION; ");
@@ -587,7 +588,61 @@ impl Session for MssqlSession {
                 // The server takes everything back when it is closed.
                 client.mark_connection_dead();
             }
+            if let Err(e) = &mut result {
+                e.fatal |= client.is_connection_dead();
+            }
             Ok(result)
+        };
+        self.call(work).await?
+    }
+
+    async fn insert_each(&self, mut rows: NewRows) -> EachResult {
+        self.check_writable()?;
+        let table = dbm_core::query::table_name(KIND, &rows.table);
+        let own_numbers = rows.columns.iter().any(|&c| rows.table.columns[c].auto);
+        let identity =
+            |on: &str| if own_numbers { format!("SET IDENTITY_INSERT {table} {on};") } else { String::new() };
+        let most = (2000 / rows.columns.len().max(1)).clamp(1, 200);
+        let work = async |client: &mut TdsClient, cancel: &CancelHandle| {
+            let mut results: Vec<Option<String>> = Vec::new();
+            loop {
+                let batch = match rows.batch(most, usize::MAX) {
+                    Ok(b) if b.is_empty() => break,
+                    Ok(b) => b,
+                    // Stopped.
+                    Err(_) => break,
+                };
+                let mut sql = format!(
+                    "SET NOCOUNT ON; SET XACT_ABORT OFF; DECLARE @e TABLE (n int, m nvarchar(4000)); {}",
+                    identity("ON")
+                );
+                let mut values = Vec::new();
+                for (n, row) in batch.iter().enumerate() {
+                    let insert = insert(KIND, &rows.table, &rows.columns, row, &mut values);
+                    let _ = write!(
+                        sql,
+                        "\nBEGIN TRY {insert}; END TRY BEGIN CATCH IF XACT_STATE() <> 0 ROLLBACK; \
+                         INSERT @e VALUES ({n}, ERROR_MESSAGE()); END CATCH;"
+                    );
+                }
+                let _ = write!(sql, "\n{} SELECT n, m FROM @e", identity("OFF"));
+                let failed = match read(client, cancel, &sql, &values, true).await {
+                    Ok(rows) => rows,
+                    // The server cannot read one of the statements, or it is gone.
+                    Err(e) => {
+                        let fatal = client.is_connection_dead();
+                        return Ok(Err(InsertError { fatal, ..e.into() }));
+                    }
+                };
+                let start = results.len();
+                results.resize(start + batch.len(), None);
+                for f in failed {
+                    if let [Value::Int(n), why] = f.as_slice() {
+                        results[start + *n as usize] = Some(why.to_text().into_owned());
+                    }
+                }
+            }
+            Ok(Ok(results))
         };
         self.call(work).await?
     }

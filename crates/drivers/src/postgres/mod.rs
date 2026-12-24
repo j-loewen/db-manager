@@ -5,7 +5,8 @@ mod wire;
 
 use crate::stop::Stop;
 use crate::{
-    ApplyError, Capabilities, DatabaseInfo, DbError, InsertError, InsertResult, Outcome, Result, ScriptOutcome, Session,
+    ApplyError, Capabilities, DatabaseInfo, DbError, EachResult, InsertError, InsertResult, Outcome, Result,
+    ScriptOutcome, Session,
 };
 use async_trait::async_trait;
 use dbm_core::edits::{Origin, Row, insert_into};
@@ -313,7 +314,7 @@ impl Session for PostgresSession {
         let marks: Vec<String> = (1..=rows.columns.len()).map(|n| KIND.param(n)).collect();
         let sql = format!("{} ({})", insert_into(KIND, &rows.table, &rows.columns), marks.join(", "));
         let work = async |c: &mut Client| {
-            let result = async {
+            let mut result: InsertResult = async {
                 let mut done = 0;
                 c.batch("BEGIN").await?;
                 loop {
@@ -330,17 +331,34 @@ impl Session for PostgresSession {
                     done += batch.len() as u64;
                     rows.wrote(batch.len());
                 }
-                count_on(c, &rows.table, &rows.columns).await?;
-                commit(c).await?;
+                if !rows.more {
+                    count_on(c, &rows.table, &rows.columns).await?;
+                }
+                commit(c).await.map_err(InsertError::commit)?;
                 Ok(done)
             }
             .await;
-            if result.is_err() {
+            if let Err(e) = &mut result {
                 rollback(c).await;
+                e.fatal |= c.dead;
             }
             Ok(result)
         };
         self.call(work).await?
+    }
+
+    async fn insert_each(&self, mut rows: NewRows) -> EachResult {
+        self.check_writable()?;
+        let marks: Vec<String> = (1..=rows.columns.len()).map(|n| KIND.param(n)).collect();
+        let sql = format!("{} ({})", insert_into(KIND, &rows.table, &rows.columns), marks.join(", "));
+        let batch = rows.batch(usize::MAX, usize::MAX).map_err(|e| InsertError::reading(&rows, e))?;
+        let work = async |c: &mut Client| {
+            let result = c.insert_each(&sql, &batch).await;
+            c.take_notices();
+            c.settle().await;
+            result
+        };
+        Ok(self.call(work).await?)
     }
 
     async fn change_structure(&self, sql: Vec<String>) -> Result<()> {

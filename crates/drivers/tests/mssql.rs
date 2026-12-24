@@ -15,7 +15,7 @@ use dbm_core::sql::format::{FormatOptions, format};
 use dbm_core::sql::minimize::minimize;
 use dbm_core::value::Affinity;
 use dbm_core::{Connection, DbKind, Value};
-use dbm_drivers::{Session, connect};
+use dbm_drivers::{Session, connect, insert_or_skip};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -553,6 +553,11 @@ async fn importing() {
     let e = s.insert(Import::new(s.kind(), q.table.clone(), file).rows()).await.unwrap_err();
     assert_eq!((e.rows, s.count(&q).await.unwrap()), (Some((1, 3)), 0), "{e:?}");
     assert!(e.message.contains("no three"));
+    let file = ImportFile::read("id,name\n1,a\n2,b\n3,c\n4,d\n".into(), "csv").unwrap();
+    let import = Import { skip: true, ..Import::new(s.kind(), q.table.clone(), file) };
+    let skipped = Default::default();
+    assert_eq!(insert_or_skip(&s, import.rows(), &skipped).await.unwrap(), 3);
+    assert_eq!(skipped.lock().unwrap().first[0].0, 3);
 }
 
 #[tokio::test]
@@ -573,4 +578,11 @@ async fn importing_with_and_without_identity_insert() {
     // Also after a failure.
     assert_eq!(s.insert(keep.rows()).await.unwrap_err().rows, Some((1, 1)));
     ok(&s, "INSERT INTO ident.t (Name) VALUES ('d')").await;
+    let file = ImportFile::read("Id,Name\n10,a\n30,b\n20,b\n40,\n50,e\n".into(), "csv").unwrap();
+    let some = Import { skip: true, ..Import::new(s.kind(), q.table.clone(), file) };
+    let skipped = Default::default();
+    assert_eq!(insert_or_skip(&s, some.rows(), &skipped).await.unwrap(), 2);
+    assert_eq!(skipped.lock().unwrap().first.iter().map(|f| f.0).collect::<Vec<_>>(), [4, 1, 3]);
+    ok(&s, "INSERT INTO ident.t (Name) VALUES ('f')").await;
+    assert_eq!(rows(&s, &q).await.last().unwrap().values[0], Value::Int(51));
 }

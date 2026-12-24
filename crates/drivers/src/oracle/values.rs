@@ -143,7 +143,9 @@ pub fn columns(rows: &[Vec<Value>], count: usize) -> Option<Vec<Vec<Box<dyn ToDb
         rows.iter().map(|r| Box::new(f(&r[c])) as Box<dyn ToDbValue>).collect()
     }
     let one = |c: usize| {
-        let is = |f: fn(&Value) -> bool| rows.iter().all(|r| r[c].is_null() || f(&r[c]));
+        // NULL alone goes as text, which fits every column.
+        let any = rows.iter().any(|r| !r[c].is_null());
+        let is = |f: fn(&Value) -> bool| any && rows.iter().all(|r| r[c].is_null() || f(&r[c]));
         Some(if is(|v| matches!(v, Value::Int(_))) {
             all(rows, c, |v| if let Value::Int(i) = v { Some(*i) } else { None })
         } else if is(|v| matches!(v, Value::Real(_))) {

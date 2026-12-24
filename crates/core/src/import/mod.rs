@@ -3,7 +3,7 @@
 
 mod file;
 
-pub use file::{Cell, FileColumn, FileRows, ImportFile};
+pub use file::{Cell, FileColumn, FileRows, ImportFile, RowError};
 
 use crate::dialect::DbKind;
 use crate::schema::{ColumnInfo, TableInfo};
@@ -92,12 +92,14 @@ pub struct Import {
     pub table: Arc<TableInfo>,
     pub file: ImportFile,
     pub maps: Vec<Mapping>,
+    /// Rows that fail are left out.
+    pub skip: bool,
 }
 
 impl Import {
     pub fn new(kind: DbKind, table: Arc<TableInfo>, file: ImportFile) -> Import {
         let maps = preselect(kind, &table, &file.columns);
-        Import { kind, table, file, maps }
+        Import { kind, table, file, maps, skip: false }
     }
 
     /// Why this column cannot be written as it is mapped.
@@ -107,11 +109,16 @@ impl Import {
         match m.source {
             Source::Database if is_required(self.kind, &self.table, m.column) => Some("needs a value"),
             Source::Fixed if c.not_null && !has_value() => Some("needs a value"),
-            Source::File(f) if c.not_null && self.empties(c, &self.file.columns[f]) > 0 && !has_value() => {
-                Some("is empty in some rows of the file")
-            }
+            Source::File(_) if !self.skip && self.leaves_gaps(m) => Some("is empty in some rows of the file"),
             _ => None,
         }
+    }
+
+    /// The column needs a value, but some rows of the file have none.
+    pub fn leaves_gaps(&self, m: &Mapping) -> bool {
+        let c = &self.table.columns[m.column];
+        let Source::File(f) = m.source else { return false };
+        c.not_null && self.empties(c, &self.file.columns[f]) > 0 && self.fixed(m).is_null()
     }
 
     /// The rows of the file in which this column has no value for `c`.
@@ -166,21 +173,27 @@ impl Import {
         let fixed: Vec<Value> = maps.iter().map(|m| self.fixed(m)).collect();
         let table = self.table.clone();
         let columns = maps.iter().map(|m| m.column).collect();
+        let mut number = 0;
         let rows = self.file.rows().map(move |row| {
+            number += 1;
             let row = row?;
-            Ok(maps
-                .iter()
+            maps.iter()
                 .zip(&fixed)
-                .map(|(m, fixed)| match m.source {
-                    Source::File(f) => {
-                        let v = self.value(&self.table.columns[m.column], &row[f]);
-                        if self.is_null(&v) { fixed.clone() } else { v }
+                .map(|(m, fixed)| {
+                    let c = &self.table.columns[m.column];
+                    let v = match m.source {
+                        Source::File(f) => self.value(c, &row[f]),
+                        _ => Value::Null,
+                    };
+                    let v = if self.is_null(&v) { fixed.clone() } else { v };
+                    if c.not_null && v.is_null() {
+                        return Err(RowError { number, message: format!("{} is empty.", c.name), last: false });
                     }
-                    _ => fixed.clone(),
+                    Ok(v)
                 })
-                .collect())
+                .collect()
         });
-        NewRows { table, columns, rows: Box::new(rows), stop: Arc::default(), done: Arc::default() }
+        NewRows { table, columns, rows: Box::new(rows), stop: Arc::default(), done: Arc::default(), more: false }
     }
 }
 
@@ -189,11 +202,18 @@ pub struct NewRows {
     pub table: Arc<TableInfo>,
     /// The columns that get a value, in the order of the values.
     pub columns: Vec<usize>,
-    pub rows: Box<dyn Iterator<Item = Result<Vec<Value>, String>> + Send>,
+    pub rows: Box<dyn Iterator<Item = Result<Vec<Value>, RowError>> + Send + Sync>,
     /// Set to end it.
     pub stop: Arc<AtomicBool>,
     /// Rows written so far.
     pub done: Arc<AtomicU64>,
+    /// Others follow in another call.
+    pub more: bool,
+}
+
+/// About how many bytes a row has.
+pub fn size_of(row: &[Value]) -> usize {
+    row.iter().map(|v| if let Value::Blob(b) = v { b.len() } else { v.to_text().len() }).sum()
 }
 
 impl NewRows {
@@ -207,8 +227,8 @@ impl NewRows {
                 return Err("Cancelled.".into());
             }
             let Some(row) = self.rows.next() else { break };
-            let row = row?;
-            size += row.iter().map(|v| if let Value::Blob(b) = v { b.len() } else { v.to_text().len() }).sum::<usize>();
+            let row = row.map_err(|e| e.to_string())?;
+            size += size_of(&row);
             batch.push(row);
         }
         Ok(batch)
@@ -395,6 +415,14 @@ mod tests {
         i.maps[1] = Mapping { column: 1, source: Source::File(1), value: String::new() };
         assert_eq!(problems(&i), [false; 5]);
         assert_eq!(i.sample(&i.maps[3]), Some(Value::Real(1.5)));
+        let mut skipping = Import { skip: true, ..i.clone() };
+        skipping.maps[3].value.clear();
+        assert_eq!(problems(&skipping), [false; 5]);
+        let all: Vec<_> = skipping.rows().rows.collect();
+        assert_eq!(
+            (all[0].is_ok(), all[1].as_ref().unwrap_err().to_string()),
+            (true, "Row 2 of the file: n is empty.".into())
+        );
         let mut rows = i.clone().rows();
         assert_eq!(rows.columns, [1, 3]);
         let all = rows.batch(10, 1 << 20).unwrap();

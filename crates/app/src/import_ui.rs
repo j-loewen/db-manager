@@ -5,11 +5,11 @@ use crate::state::*;
 use crate::*;
 use dbm_core::DbKind;
 use dbm_core::import::{Import, ImportFile, Source, has_default, is_automatic, is_required};
-use dbm_drivers::Session;
+use dbm_drivers::{Session, Skipped};
 use slint::{Model, ModelRc, SharedString, VecModel};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 /// What the dialog works on.
@@ -121,6 +121,7 @@ fn show(a: &mut App) {
     let columns: Vec<ImportColumn> = (0..i.import.maps.len()).map(|n| column(&i.import, n)).collect();
     a.ui().global::<ImportState>().set_columns(ModelRc::new(VecModel::from(columns)));
     a.ui().global::<ImportState>().set_progress(Default::default());
+    a.ui().global::<ImportState>().set_skip(false);
     check(a);
 }
 
@@ -151,6 +152,24 @@ pub fn toggle_numbers(a: &mut App) {
     let Some(row) = columns.row_data(line) else { return };
     columns.set_row_data(line, ImportColumn { source: if on { file as i32 + 2 } else { 0 }, ..row });
     changed(a, line as i32);
+}
+
+/// Rows that fail end the import, or are left out.
+pub fn toggle_skip(a: &mut App) {
+    let ui = a.ui();
+    let columns = ui.global::<ImportState>().get_columns();
+    let Some(i) = &mut a.import else { return };
+    i.import.skip = ui.global::<ImportState>().get_skip();
+    for n in 0..i.import.maps.len() {
+        if let Some(row) = columns.row_data(n) {
+            let problem = i.import.problem(&i.import.maps[n]).unwrap_or_default();
+            if row.problem != problem {
+                columns.set_row_data(n, ImportColumn { problem: problem.into(), ..row });
+            }
+        }
+    }
+    ui.global::<DialogState>().set_error(Default::default());
+    check(a);
 }
 
 /// One line of the dialog.
@@ -240,6 +259,11 @@ fn check(a: &App) {
     if !empty.is_empty() {
         text.push(format!("Not NULL, but empty in some rows of the file; type a value for those: {}.", list(&empty)));
     }
+    if let Some(e) = i.file.first_bad.as_ref().filter(|_| !i.skip) {
+        let more =
+            if i.file.bad > 1 { format!(" ({} rows are like that.)", thousands(i.file.bad)) } else { String::new() };
+        text.push(format!("{e}{more} Turn on \"Skip rows\" to import the others."));
+    }
     if text.is_empty() && !i.maps.iter().any(from_file) {
         text.push("Choose at least one column of the file.".into());
     }
@@ -251,6 +275,10 @@ fn check(a: &App) {
     if !unused.is_empty() {
         note.push(format!("Not used from the file: {}.", list(&unused)));
     }
+    let gaps = named(&|m| i.leaves_gaps(m));
+    if i.skip && !gaps.is_empty() {
+        note.push(format!("Rows without a value for {} are skipped.", list(&gaps)));
+    }
     let ui = a.ui();
     let state = ui.global::<ImportState>();
     let line = numbered(i);
@@ -260,7 +288,7 @@ fn check(a: &App) {
     state.set_numbers_possible(known.is_some());
     state.set_numbers_on(on);
     if on {
-        note.push("If the table has these numbers already, turn that off to get new ones.".into());
+        note.push("If the table has these numbers already, turn off \"Keep the numbers\" to get new ones.".into());
     }
     state.set_missing(text.join("\n").into());
     state.set_note(note.join(" ").into());
@@ -270,7 +298,7 @@ fn check(a: &App) {
 fn start(a: &mut App) {
     let shown = a.dialog_count;
     let Some(i) = a.import.as_mut().filter(|i| i.timer.is_none()) else { return };
-    let new = i.import.clone().rows();
+    let (new, skip) = (i.import.clone().rows(), i.import.skip);
     let (stop, done, total) = (new.stop.clone(), new.done.clone(), i.import.file.count);
     let timer = slint::Timer::default();
     let counter = done.clone();
@@ -287,10 +315,28 @@ fn start(a: &mut App) {
     ui.global::<DialogState>().set_busy(true);
     ui.global::<DialogState>().set_error(Default::default());
     progress(a, &done, total);
-    a.spawn(async move { session.insert(new).await }, move |a, r| {
+    let work = async move {
+        let skipped = Mutex::new(Skipped::default());
+        let result = match skip {
+            true => dbm_drivers::insert_or_skip(&session, new, &skipped).await,
+            false => session.insert(new).await,
+        };
+        (result, skipped.into_inner().unwrap_or_default())
+    };
+    let counter = done.clone();
+    a.spawn(work, move |a, (r, skipped)| {
         let open = a.dialog_count == shown;
         let mut written = r.is_ok();
         match r {
+            Ok(n) if skipped.count > 0 => {
+                let title = format!("{} skipped", rows(skipped.count));
+                let text = format!("{} imported into {name}. The others and why they were not:", rows(n));
+                if open {
+                    dialogs::report(a, &title, &text, reasons(&skipped));
+                } else {
+                    a.notice(format!("{} imported into {name}, {title}", rows(n)), false);
+                }
+            }
             Ok(n) => {
                 if open {
                     dialogs::close(a);
@@ -298,7 +344,9 @@ fn start(a: &mut App) {
                 a.notice(format!("{} imported into {name}", rows(n)), false);
             }
             Err(e) => {
-                written = e.kept;
+                // While skipping, what was written stays.
+                let before = if skip { counter.load(Ordering::Relaxed) } else { 0 };
+                written = e.kept || before > 0;
                 let mut text = match e.rows {
                     Some((from, to)) if from == to => format!("Row {} of the file: {}", thousands(from), e.message),
                     Some((from, to)) => {
@@ -308,7 +356,10 @@ fn start(a: &mut App) {
                 };
                 if !e.kept {
                     text.push_str(if text.ends_with(['.', '\n']) { " " } else { ". " });
-                    text.push_str("Nothing was imported.");
+                    text.push_str(&match before {
+                        0 => "Nothing was imported.".to_string(),
+                        n => format!("At least {} were imported before that and stay.", rows(n)),
+                    });
                 }
                 if open {
                     let ui = a.ui();
@@ -334,6 +385,19 @@ fn start(a: &mut App) {
             }
         }
     });
+}
+
+/// The skipped rows, one per line.
+fn reasons(s: &Skipped) -> String {
+    let one = |(n, why): &(u64, String)| format!("Row {n}: {}", why.lines().collect::<Vec<_>>().join(" "));
+    let mut first: Vec<_> = s.first.iter().collect();
+    first.sort_by_key(|f| f.0);
+    let mut lines: Vec<String> = first.into_iter().map(one).collect();
+    let more = s.count - lines.len() as u64;
+    if more > 0 {
+        lines.push(format!("… and {} more", rows(more)));
+    }
+    lines.join("\n")
 }
 
 fn progress(a: &App, done: &AtomicU64, total: u64) {
@@ -381,6 +445,8 @@ mod tests {
         assert_eq!((c.source, c.sources.row_count(), c.sample.as_str(), c.hint.as_str()), (2, 4, "2", "NULL"));
         assert_eq!((numbered(&i), file_column(&i, 0), file_column(&i, 3)), (Some(0), None, Some(0)));
         assert!(numbers_text(DbKind::SqlServer, "Id").contains("IDENTITY_INSERT"));
+        let skipped = Skipped { count: 5, first: vec![(7, "c".into()), (1, "a\nb".into())] };
+        assert_eq!(reasons(&skipped), "Row 1: a b\nRow 7: c\n… and 3 rows more");
         assert_eq!(list(&["a"; 12]), "a, a, a, a, a, a, a, a, a, a and 2 more");
     }
 }

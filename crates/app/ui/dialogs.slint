@@ -239,9 +239,16 @@ component ImportDialog inherits Dialog {
             }
         }
     }
-    if ImportState.numbers != "": HorizontalLayout {
+    HorizontalLayout {
         alignment: start;
+        spacing: 28px;
         CheckBox {
+            text: "Skip rows that cannot be imported";
+            enabled: !DialogState.busy;
+            checked <=> ImportState.skip;
+            toggled => { ImportState.skip-toggled(); }
+        }
+        if ImportState.numbers != "": CheckBox {
             text: ImportState.numbers;
             enabled: ImportState.numbers-possible && !DialogState.busy;
             checked <=> ImportState.numbers-on;

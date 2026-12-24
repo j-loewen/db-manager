@@ -5,10 +5,10 @@ use dbm_core::export::Format;
 use dbm_core::import::{Import, ImportFile, Source};
 use dbm_core::query::TableQuery;
 use dbm_core::{DbKind, Value};
-use dbm_drivers::{InsertError, Session};
+use dbm_drivers::{InsertError, Session, Skipped, insert_or_skip};
 use std::fmt::Write;
-use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 async fn all(s: &Arc<dyn Session>, q: &TableQuery) -> Vec<Row> {
@@ -129,4 +129,72 @@ pub async fn many(s: &Arc<dyn Session>, name: &str) {
     assert_eq!(s.count(&q).await.unwrap(), 30_000);
     // The session works on.
     assert_eq!(s.insert(import(&format!("{head};40000;x;;\n")).rows()).await.unwrap(), 1);
+
+    // What cannot be added is left out, the rest is not.
+    let skipping = async |csv: &str| -> (u64, Skipped) {
+        let skipped = Mutex::default();
+        let import = Import { skip: true, ..import(csv) };
+        let n = insert_or_skip(s, import.rows(), &skipped).await.unwrap();
+        (n, skipped.into_inner().unwrap())
+    };
+    let before = s.count(&q).await.unwrap();
+    let mut csv = head.to_string();
+    for i in 1..=3000 {
+        let _ = match i {
+            50 => writeln!(csv, ";{};x;;;;too many", 100_000 + i),
+            60 => writeln!(csv, ";{};;;", 100_000 + i),
+            100 => writeln!(csv, ";{};{};;", 100_000 + i, "long".repeat(100)),
+            2345 => writeln!(csv, ";7;x;;"),
+            2346 => writeln!(csv, ";8;x;;"),
+            _ => writeln!(csv, ";{};x;;", 100_000 + i),
+        };
+    }
+    let (n, skipped) = skipping(&csv).await;
+    assert_eq!((n, skipped.count), (2995, 5), "{skipped:?}");
+    assert_eq!(skipped.first.iter().map(|f| f.0).collect::<Vec<_>>(), [50, 60, 100, 2345, 2346]);
+    assert_eq!(s.count(&q).await.unwrap(), before + 2995);
+    // The same file again: nearly every row fails.
+    let start = Instant::now();
+    let (n, skipped) = skipping(&csv.lines().take(1001).map(|l| format!("{l}\n")).collect::<String>()).await;
+    println!("{:?}: 1000 rows skipped in {:?}", s.kind(), start.elapsed());
+    assert_eq!((n, skipped.count), (0, 1000));
+
+    // Stopped while skipping: what was added stays and is counted.
+    let mut csv = head.to_string();
+    for i in 1..=100_000 {
+        let _ = writeln!(csv, ";{};x;;", if i % 5000 == 0 { 7 } else { 2_000_000 + i });
+    }
+    let before = s.count(&q).await.unwrap();
+    let rows = Import { skip: true, ..import(&csv) }.rows();
+    let (stop, done, other) = (rows.stop.clone(), rows.done.clone(), s.clone());
+    let counter = done.clone();
+    let stopper = tokio::spawn(async move {
+        while done.load(Ordering::Relaxed) == 0 {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        stop.store(true, Ordering::Relaxed);
+        other.cancel();
+    });
+    let e = insert_or_skip(s, rows, &Mutex::default()).await.unwrap_err();
+    stopper.await.unwrap();
+    assert!(e.cancelled, "{e:?}");
+    let (now, counted) = (s.count(&q).await.unwrap(), counter.load(Ordering::Relaxed));
+    assert!(counted > 0 && now >= before + counted && now < before + 100_000, "{before} {now} {counted}");
+
+    // Rows before the one they belong to.
+    let tree = if s.kind() == DbKind::Oracle { format!("{name}_T") } else { format!("{name}_t") };
+    run(
+        s,
+        &format!(
+            "CREATE TABLE {tree} (id INTEGER PRIMARY KEY, parent INTEGER, FOREIGN KEY (parent) REFERENCES {tree} (id))"
+        ),
+    )
+    .await;
+    let t = table(s, &tree).await;
+    let file = ImportFile::read("id,parent\n4,3\n3,2\n2,1\n1,\n5,9\n".into(), "csv").unwrap();
+    let import = Import { skip: true, ..Import::new(s.kind(), t.table.clone(), file) };
+    let skipped = Mutex::default();
+    assert_eq!(insert_or_skip(s, import.rows(), &skipped).await.unwrap(), 4);
+    let skipped = skipped.into_inner().unwrap();
+    assert_eq!((skipped.count, skipped.first[0].0, s.count(&t).await.unwrap()), (1, 5, 4));
 }

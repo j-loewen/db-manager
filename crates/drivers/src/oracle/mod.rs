@@ -6,7 +6,8 @@ mod relay;
 mod values;
 
 use crate::{
-    ApplyError, Capabilities, DbError, InsertError, InsertResult, Outcome, Result, ScriptOutcome, Session, address,
+    ApplyError, Capabilities, DbError, EachResult, InsertError, InsertResult, Outcome, Result, ScriptOutcome, Session,
+    address,
 };
 use async_trait::async_trait;
 use dbm_core::edits::{Origin, Row, insert, insert_into};
@@ -290,7 +291,8 @@ impl Db {
         });
         match result {
             Ok(()) => Ok(true),
-            Err(e) if e.cancelled || self.conn.is_none() || self.control.cancelled() => Err(e),
+            Err(_) if self.control.cancelled() => Err(cancelled()),
+            Err(e) if e.cancelled || self.conn.is_none() => Err(e),
             Err(_) => self.execute("ROLLBACK TO SAVEPOINT dbm_import", &[]).map(|_| false),
         }
     }
@@ -729,8 +731,40 @@ impl Session for OracleSession {
                     done += batch.len() as u64;
                     rows.wrote(batch.len());
                 }
-                db.execute("COMMIT", &[])?;
+                db.execute("COMMIT", &[]).map_err(InsertError::commit)?;
                 Ok(done)
+            };
+            let mut result = all();
+            if let Err(e) = &mut result {
+                db.rollback();
+                e.fatal |= db.conn.is_none();
+            }
+            Ok(result)
+        };
+        self.call(work).await?
+    }
+
+    async fn insert_each(&self, mut rows: NewRows) -> EachResult {
+        self.check_writable()?;
+        let work = move |db: &mut Db| {
+            let mut all = || -> EachResult {
+                let batch = rows.batch(usize::MAX, usize::MAX).map_err(|e| InsertError::reading(&rows, e))?;
+                let mut results = Vec::new();
+                for row in &batch {
+                    let mut values = Vec::new();
+                    let sql = insert(KIND, &rows.table, &rows.columns, row, &mut values);
+                    // A statement that fails takes back only itself.
+                    let result = db.execute(&sql, &values);
+                    if db.control.cancelled() {
+                        break;
+                    }
+                    match result {
+                        Err(e) if db.conn.is_none() => return Err(e.into()),
+                        r => results.push(r.err().map(|e| e.message)),
+                    }
+                }
+                db.execute("COMMIT", &[]).map_err(InsertError::commit)?;
+                Ok(results)
             };
             let result = all();
             if result.is_err() {

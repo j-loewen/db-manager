@@ -1,6 +1,8 @@
 //! SQLite. Each session has a thread of its own that owns the connection.
 
-use crate::{ApplyError, Capabilities, DbError, InsertError, InsertResult, Outcome, Result, ScriptOutcome, Session};
+use crate::{
+    ApplyError, Capabilities, DbError, EachResult, InsertError, InsertResult, Outcome, Result, ScriptOutcome, Session,
+};
 use async_trait::async_trait;
 use dbm_core::edits::{Origin, Row, insert};
 use dbm_core::export::RowSink;
@@ -59,6 +61,15 @@ fn value(v: ValueRef<'_>, whole: bool) -> Value {
         ValueRef::Blob(b) if b.len() > BIG && !whole => Value::shortened(false, b),
         ValueRef::Blob(b) => Value::Blob(b.to_vec()),
     }
+}
+
+/// It has nothing to do with the statement.
+fn is_fatal(e: &rusqlite::Error) -> bool {
+    use ErrorCode::*;
+    matches!(
+        e.sqlite_error_code(),
+        Some(DatabaseBusy | DatabaseLocked | DatabaseCorrupt | DiskFull | ReadOnly | SystemIoFailure)
+    )
 }
 
 fn error(e: rusqlite::Error) -> DbError {
@@ -306,15 +317,46 @@ impl Session for SqliteSession {
                     for row in &batch {
                         let mut values = Vec::new();
                         let sql = insert(DbKind::Sqlite, &rows.table, &rows.columns, row, &mut values);
-                        tx.prepare_cached(&sql)
-                            .and_then(|mut p| p.execute(params(&values)))
-                            .map_err(|e| InsertError::at(done, 1, error(e)))?;
+                        tx.prepare_cached(&sql).and_then(|mut p| p.execute(params(&values))).map_err(|e| {
+                            let fatal = is_fatal(&e);
+                            InsertError { fatal, ..InsertError::at(done, 1, error(e)) }
+                        })?;
                         done += 1;
                     }
                     rows.wrote(batch.len());
                 }
-                tx.commit().map_err(error)?;
+                tx.commit().map_err(|e| InsertError::commit(error(e)))?;
                 Ok(done)
+            };
+            Ok(run())
+        };
+        self.call(work).await?
+    }
+
+    async fn insert_each(&self, mut rows: NewRows) -> EachResult {
+        let work = move |db: &mut Connection, stop: &AtomicBool| {
+            let mut run = || -> EachResult {
+                let batch = rows.batch(usize::MAX, usize::MAX).map_err(|e| InsertError::reading(&rows, e))?;
+                let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(error)?;
+                let mut results = Vec::new();
+                for row in &batch {
+                    let mut values = Vec::new();
+                    let sql = insert(DbKind::Sqlite, &rows.table, &rows.columns, row, &mut values);
+                    let result = tx.prepare_cached(&sql).and_then(|mut p| p.execute(params(&values)));
+                    if stop.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    match result {
+                        Err(e) if is_fatal(&e) => return Err(error(e).into()),
+                        r => results.push(r.err().map(|e| error(e).message)),
+                    }
+                    // RAISE(ROLLBACK) in a trigger ended the transaction.
+                    if tx.is_autocommit() {
+                        return Err(InsertError::commit(DbError::new(results.pop().flatten().unwrap_or_default())));
+                    }
+                }
+                tx.commit().map_err(|e| InsertError::commit(error(e)))?;
+                Ok(results)
             };
             Ok(run())
         };

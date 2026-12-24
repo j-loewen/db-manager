@@ -42,7 +42,8 @@ SQL Server, Oracle, PostgreSQL and MySQL.
 - **Import** such a file into the same or another table, also of another type of
   database. A dialog shows which column gets what: columns with the same name are matched
   already, the others can be chosen or get a fixed value. Columns that are NOT NULL and
-  have no default must have one of both. All rows are written, or none.
+  have no default must have one of both. All rows are written, or none. With "Skip rows
+  that cannot be imported", all others are written, and a list says why each was skipped.
 
 ## Keys
 
@@ -73,6 +74,8 @@ SQL Server, Oracle, PostgreSQL and MySQL.
   it. Type `''` as the value for an empty text. The first line must name the columns.
   Files with `;` may have a decimal comma, and dates may be `31.12.2024`. The whole file
   is held in memory.
+- Import: with "Skip rows that cannot be imported", rows are written in small steps. When
+  it is stopped, the rows before stay.
 - Import: SQL files may have `INSERT … VALUES` with plain values for one table; other
   statements in them are not run.
 - Import: a column that is numbered by the database (IDENTITY and the like) can keep the
