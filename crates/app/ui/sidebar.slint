@@ -47,7 +47,7 @@ export component Sidebar inherits Rectangle {
                 width: parent.width - 24px;
                 wrap: word-wrap;
                 color: Theme.text-secondary;
-                text: TreeState.filter == "" ? "Nothing is open. Press Ctrl+O to open a file or connect to a server, or drop a file here." : "Nothing found.";
+                text: TreeState.filter == "" ? "Nothing is open. Press Ctrl+O to open a file or connect to a server" + (AppState.can-drop ? ", or drop a file here." : ".") : "Nothing found.";
             }
             list := ListView {
                 for row[i] in TreeState.rows: Rectangle {

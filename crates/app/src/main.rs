@@ -1,6 +1,7 @@
 // No console window in release builds.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod clipboard;
 mod code;
 mod connect_ui;
 mod credential;
@@ -10,6 +11,9 @@ mod drive;
 mod editor_ui;
 mod export_ui;
 #[cfg(windows)]
+mod frame;
+#[cfg(target_os = "linux")]
+#[path = "frame_linux.rs"]
 mod frame;
 mod grid;
 mod import_ui;
@@ -65,6 +69,8 @@ fn main() -> anyhow::Result<()> {
         ui.window().set_maximized(saved.maximized);
         ui.global::<AppState>().set_sidebar_width(saved.sidebar.clamp(140.0, 900.0));
     }
+    #[cfg(target_os = "linux")]
+    frame::prepare(&ui);
     ui.global::<AppState>().set_version(env!("CARGO_PKG_VERSION").into());
     let store = Store::open(&paths.database_file()).inspect_err(|e| tracing::warn!("history: {e}")).ok();
     state::install(App {
@@ -112,6 +118,7 @@ fn main() -> anyhow::Result<()> {
     with(tabs::save_window);
     // Ends running queries with their sessions.
     with(|a| {
+        a.clipboard = None;
         a.tabs.clear();
         a.conns.clear();
     });
@@ -234,16 +241,24 @@ fn wire(ui: &MainWindow) {
             slint::CloseRequestResponse::KeepWindowShown
         }
     });
-    #[cfg(windows)]
     let mut framed = false;
     ui.window().on_winit_window_event(move |_, event| {
         // The first event shows that the window exists now.
-        #[cfg(windows)]
         if !std::mem::replace(&mut framed, true) {
             slint::Timer::single_shot(std::time::Duration::ZERO, || {
+                #[cfg(target_os = "linux")]
+                with(frame::shown);
+                #[cfg(windows)]
                 if !frame::install(&with(|a| a.ui())) {
                     tracing::warn!("the menu could not be put into the title bar");
                 }
+            });
+        }
+        #[cfg(target_os = "linux")]
+        if let winit::event::WindowEvent::Resized(_) = event {
+            slint::Timer::single_shot(std::time::Duration::ZERO, || {
+                let ui = with(|a| a.ui());
+                ui.global::<AppState>().set_maximized(ui.window().is_maximized());
             });
         }
         if let winit::event::WindowEvent::DroppedFile(path) = event {
@@ -265,6 +280,12 @@ fn wire(ui: &MainWindow) {
     s.on_menu_key(|t| with(|a| menu::key(a, &t)));
     s.on_menu_action(|what| with(|a| menu::action(a, &what)));
     s.on_minimize_window(|| with(|a| a.ui().window().set_minimized(true)));
+    s.on_toggle_maximized(|| {
+        let ui = with(|a| a.ui());
+        ui.window().set_maximized(!ui.window().is_maximized());
+    });
+    #[cfg(target_os = "linux")]
+    s.on_window_menu(|x, y| frame::window_menu(&with(|a| a.ui()), x, y));
     s.on_close_window(|| with(menu::close_window));
     s.on_dismiss_notice(|| with(|a| a.ui().global::<AppState>().set_notice(Default::default())));
     s.on_key(|t, c, s, al| with(|a| key(a, &t, c, s, al)));

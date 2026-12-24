@@ -367,7 +367,7 @@ component PasswordDialog inherits Dialog {
         escaped => { DialogState.cancel(); }
         accepted => { if (DialogState.password != "") { DialogState.accept(); } }
     }
-    if DialogState.can-save-password: CheckBox { text: "Save it in Windows Credential Manager"; checked <=> DialogState.save-password; }
+    if DialogState.can-save-password: CheckBox { text: "Save it in " + AppState.password-store; checked <=> DialogState.save-password; }
 }
 
 component KeysDialog inherits Dialog {

@@ -1,5 +1,5 @@
 import { CheckBox, ComboBox, TextEdit } from "std-widgets.slint";
-import { ConnectState, DialogState, Icons, RecentItem, Theme } from "globals.slint";
+import { AppState, ConnectState, DialogState, Icons, RecentItem, Theme } from "globals.slint";
 import { Bar, Field, ToolButton } from "controls.slint";
 import { Dialog } from "dialog.slint";
 
@@ -154,11 +154,15 @@ component Password inherits VerticalLayout {
     spacing: 10px;
     Row {
         label: "Password";
-        Input { text <=> ConnectState.password; password: true; }
+        Input {
+            text <=> ConnectState.password;
+            password: true;
+            placeholder: ConnectState.password-locked ? "in the keyring, which is still locked" : "";
+        }
     }
     if ConnectState.can-save-password: Row {
         label: "";
-        CheckBox { text: "Save it in Windows Credential Manager"; checked <=> ConnectState.save-password; }
+        CheckBox { text: "Save it in " + AppState.password-store; checked <=> ConnectState.save-password; }
     }
 }
 
@@ -216,7 +220,7 @@ component Properties inherits VerticalLayout {
         label: "Sign in with";
         ComboBox {
             height: 30px;
-            model: ["SQL Server login", "Windows user"];
+            model: ["SQL Server login", AppState.windows-user];
             current-index <=> ConnectState.login;
         }
     }

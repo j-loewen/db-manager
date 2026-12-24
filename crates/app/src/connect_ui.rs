@@ -51,7 +51,7 @@ fn show(a: &mut App, title: &str, action: &str) {
     let s = ui.global::<ConnectState>();
     let kinds: Vec<SharedString> = DbKind::ALL.iter().map(|k| k.label().into()).collect();
     s.set_kinds(ModelRc::new(VecModel::from(kinds)));
-    s.set_can_save_password(credential::SUPPORTED);
+    s.set_can_save_password(credential::supported());
     s.set_tab(0);
     a.dialog.accept = Some(Box::new(accept));
 }
@@ -144,16 +144,19 @@ pub fn new(a: &mut App) {
 }
 
 fn fill(a: &mut App, mut c: Connection) {
+    let mut locked = false;
     if c.password.is_empty() && c.save_password && c.kind.is_server() {
         c.password = credential::read(&c.secret()).unwrap_or_default();
+        locked = c.password.is_empty() && credential::locked(&c.secret());
     }
     let ui = a.ui();
+    ui.global::<ConnectState>().set_password_locked(locked);
     ui.global::<DialogState>().set_error(Default::default());
     let s = ui.global::<ConnectState>();
     s.set_name(if c.name == c.default_name() { "" } else { &c.name }.into());
     set_fields(&s, &c);
     s.set_password(c.password.as_str().into());
-    s.set_save_password(c.save_password && credential::SUPPORTED);
+    s.set_save_password(c.save_password && credential::supported());
     s.set_conn_string(conn_string::write(&c).into());
     s.set_note(Default::default());
     a.connecting.base = c;
@@ -308,6 +311,21 @@ fn accept(a: &mut App) {
         return d.set_error(e.into());
     }
     let mut c = entered(a);
+    let n = a.dialog_count;
+    let target = c.secret();
+    let unlocked = move |a: &mut App| {
+        // Cancelled meanwhile.
+        if a.dialog_count != n {
+            return;
+        }
+        let ui = a.ui();
+        ui.global::<DialogState>().set_busy(false);
+        ui.global::<ConnectState>().set_password(credential::read(&target).unwrap_or_default().into());
+        accept(a);
+    };
+    if server_ui::unlock_first(a, &c, unlocked) {
+        return d.set_busy(true);
+    }
     let missing = match () {
         () if !c.kind.is_server() && c.path.as_os_str().is_empty() => "Choose a file.",
         () if !c.kind.is_server() => "",
@@ -379,10 +397,7 @@ fn keep(a: &mut App, old: Option<Connection>, mut c: Connection, loaded: tree_ui
         server_ui::forget_password(a, &old);
     }
     if c.kind.is_server() && !c.windows_login {
-        let result = credential::write(&c.secret(), if c.save_password { &c.password } else { "" });
-        if let (Err(e), true) = (result, c.save_password) {
-            a.error(format!("The password was not saved: {e}"));
-        }
+        server_ui::store(a, c.secret(), if c.save_password { c.password.clone() } else { String::new() });
     }
     a.conns.entry(c.id.clone()).or_default().expanded = true;
     tree_ui::connect_with(a, &c.id, Ok(loaded));

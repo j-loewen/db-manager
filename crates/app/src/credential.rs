@@ -1,9 +1,22 @@
 //! Secrets in Windows Credential Manager (generic credentials of the
-//! signed-in user), so that passwords are in no file.
-//! Other systems have none yet: there the password is asked for.
+//! signed-in user) or, on Linux, in the keyring of the desktop (GNOME Keyring,
+//! KWallet, KeePassXC), so that passwords are in no file.
+//! Without one, the password is asked for.
 
-/// Whether secrets go to the credential store on this system.
-pub const SUPPORTED: bool = cfg!(windows);
+/// Whether this system has a place for secrets.
+pub fn supported() -> bool {
+    imp::supported()
+}
+
+/// Whether there is a secret that can be read only after `unlock`.
+pub fn locked(target: &str) -> bool {
+    imp::locked(target)
+}
+
+/// Lets the desktop ask for the password of the keyring, and waits for it.
+pub fn unlock(target: &str) -> anyhow::Result<()> {
+    imp::unlock(target)
+}
 
 /// The secret stored under `target`, if any.
 pub fn read(target: &str) -> Option<String> {
@@ -15,6 +28,80 @@ pub fn write(target: &str, secret: &str) -> anyhow::Result<()> {
     if secret.is_empty() { imp::delete(target) } else { imp::write(target, secret) }
 }
 
+#[cfg(target_os = "linux")]
+mod imp {
+    use secret_service::blocking::SecretService;
+    use secret_service::{EncryptionType, Error};
+    use std::collections::HashMap;
+    use std::sync::LazyLock;
+
+    fn service() -> Result<SecretService<'static>, Error> {
+        SecretService::connect(EncryptionType::Dh)
+    }
+
+    pub fn supported() -> bool {
+        static FOUND: LazyLock<bool> =
+            LazyLock::new(|| service().inspect_err(|e| tracing::warn!("no keyring: {e}")).is_ok());
+        *FOUND
+    }
+
+    fn named(target: &str) -> HashMap<&str, &str> {
+        HashMap::from([("application", "db-manager"), ("target", target)])
+    }
+
+    pub fn read(target: &str) -> Option<String> {
+        if !supported() {
+            return None;
+        }
+        let find = || -> Result<Option<Vec<u8>>, Error> {
+            let service = service()?;
+            let found = service.search_items(named(target))?;
+            found.unlocked.first().map(|i| i.get_secret()).transpose()
+        };
+        let secret = find().inspect_err(|e| tracing::warn!("reading from the keyring: {e}")).ok()??;
+        String::from_utf8(secret).ok()
+    }
+
+    pub fn locked(target: &str) -> bool {
+        let find = || -> Result<bool, Error> {
+            let service = service()?;
+            let found = service.search_items(named(target))?;
+            Ok(found.unlocked.is_empty() && !found.locked.is_empty())
+        };
+        supported() && find().unwrap_or(false)
+    }
+
+    pub fn unlock(target: &str) -> anyhow::Result<()> {
+        let service = service()?;
+        for item in service.search_items(named(target))?.locked {
+            item.unlock()?;
+        }
+        Ok(())
+    }
+
+    pub fn write(target: &str, secret: &str) -> anyhow::Result<()> {
+        let service = service()?;
+        let keyring = service.get_default_collection().or_else(|_| service.create_collection("Login", "default"))?;
+        if keyring.is_locked()? {
+            keyring.unlock()?;
+        }
+        keyring.create_item(target, named(target), secret.as_bytes(), true, "text/plain")?;
+        Ok(())
+    }
+
+    pub fn delete(target: &str) -> anyhow::Result<()> {
+        if !supported() {
+            return Ok(());
+        }
+        unlock(target)?;
+        let service = service()?;
+        for item in service.search_items(named(target))?.unlocked {
+            item.delete()?;
+        }
+        Ok(())
+    }
+}
+
 #[cfg(windows)]
 mod imp {
     use anyhow::Context;
@@ -22,6 +109,18 @@ mod imp {
     use windows_sys::Win32::Security::Credentials::{
         CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_GENERIC, CREDENTIALW, CredDeleteW, CredFree, CredReadW, CredWriteW,
     };
+
+    pub fn supported() -> bool {
+        true
+    }
+
+    pub fn locked(_: &str) -> bool {
+        false
+    }
+
+    pub fn unlock(_: &str) -> anyhow::Result<()> {
+        Ok(())
+    }
 
     fn wide(s: &str) -> Vec<u16> {
         s.encode_utf16().chain(std::iter::once(0)).collect()
@@ -82,8 +181,20 @@ mod imp {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 mod imp {
+    pub fn supported() -> bool {
+        false
+    }
+
+    pub fn locked(_: &str) -> bool {
+        false
+    }
+
+    pub fn unlock(_: &str) -> anyhow::Result<()> {
+        Ok(())
+    }
+
     pub fn read(_target: &str) -> Option<String> {
         None
     }
@@ -97,12 +208,16 @@ mod imp {
     }
 }
 
-#[cfg(all(test, windows))]
+#[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn secrets_roundtrip() {
+        // A machine that only builds has no keyring.
+        if !supported() {
+            return;
+        }
         let target = format!("DB Manager/test-{}", std::process::id());
         assert_eq!(read(&target), None);
         write(&target, "secret").unwrap();

@@ -1,4 +1,5 @@
-//! Renders `crates/app/ui/app-icon.svg` into `crates/app/app-icon.ico`.
+//! Renders `crates/app/ui/app-icon.svg` into `crates/app/app-icon.ico`
+//! and the PNG for Linux.
 
 use resvg::{tiny_skia, usvg};
 use std::fs;
@@ -20,5 +21,12 @@ fn main() {
     }
     let path = root.join("crates/app/app-icon.ico");
     dir.write(fs::File::create(&path).expect("create app-icon.ico")).expect("write app-icon.ico");
+    println!("wrote {}", path.display());
+
+    let mut pixmap = tiny_skia::Pixmap::new(256, 256).expect("a size above zero");
+    let scale = 256.0 / tree.size().width();
+    resvg::render(&tree, tiny_skia::Transform::from_scale(scale, scale), &mut pixmap.as_mut());
+    let path = root.join("packaging/linux/io.github.j_loewen.DbManager.png");
+    pixmap.save_png(&path).expect("write the PNG");
     println!("wrote {}", path.display());
 }

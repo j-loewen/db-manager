@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.j_loewen.DbManager</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>AGPL-3.0-only</project_license>
+  <name>DB Manager</name>
+  <summary>Browse, query and edit databases</summary>
+  <description>
+    <p>
+      A fast, simple program to open, query and edit databases: SQLite, SQL Server,
+      Oracle, PostgreSQL, MySQL and MariaDB.
+    </p>
+    <ul>
+      <li>Edit tables like a sheet; Save writes all changes in one transaction</li>
+      <li>SQL editor with several results, history, a formatter and a minimizer</li>
+      <li>Change tables, views, indexes and triggers, and see the SQL first</li>
+      <li>Export and import CSV, JSON and SQL, also between types of databases</li>
+    </ul>
+  </description>
+  <launchable type="desktop-id">io.github.j_loewen.DbManager.desktop</launchable>
+  <url type="homepage">https://github.com/j-loewen/db-manager</url>
+  <url type="bugtracker">https://github.com/j-loewen/db-manager/issues</url>
+  <developer id="io.github.j_loewen">
+    <name>j-loewen</name>
+  </developer>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="@VERSION@" date="@DATE@"/>
+  </releases>
+</component>

@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name=DB Manager
+GenericName=Database Client
+Comment=Browse, query and edit databases
+Comment[de]=Datenbanken ansehen, abfragen und bearbeiten
+Exec=db-manager %f
+Icon=io.github.j_loewen.DbManager
+Terminal=false
+Categories=Development;Database;
+Keywords=SQL;SQLite;SQL Server;Oracle;PostgreSQL;MySQL;MariaDB;
+MimeType=application/vnd.sqlite3;application/x-sqlite3;
+StartupNotify=true
+StartupWMClass=io.github.j_loewen.DbManager

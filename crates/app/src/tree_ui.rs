@@ -318,6 +318,14 @@ pub fn connect(a: &mut App, id: &str, expand: bool) {
         show(a);
         return;
     }
+    let (info, again) = (a.connection(server_of(id)), id.to_string());
+    if server_ui::unlock_first(a, &info, move |a| {
+        a.conns.entry(again.clone()).or_default().link = Link::Closed;
+        connect(a, &again, expand);
+    }) {
+        a.conns.entry(id.to_string()).or_default().link = Link::Opening;
+        return show(a);
+    }
     if !server_ui::has_password(a, id) {
         a.conns.entry(id.to_string()).or_default().link = Link::Failed("The password is missing.".into());
         show(a);

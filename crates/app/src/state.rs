@@ -105,7 +105,7 @@ pub struct App {
     pub closed: Vec<SavedTab>,
     pub notice_timer: slint::Timer,
     pub filter_timer: slint::Timer,
-    pub clipboard: Option<arboard::Clipboard>,
+    pub clipboard: Option<clipboard::Clipboard>,
     pub queries: Vec<(i64, String)>,
     /// Counts opened and closed dialogs, so that late results find theirs.
     pub dialog_count: u64,
@@ -172,7 +172,7 @@ impl App {
 
     pub fn copy(&mut self, text: String) {
         if self.clipboard.is_none() {
-            self.clipboard = arboard::Clipboard::new().ok();
+            self.clipboard = clipboard::Clipboard::new(self.ui().window()).ok();
         }
         if let Some(Err(e)) = self.clipboard.as_mut().map(|c| c.set_text(text)) {
             self.error(format!("Copying failed: {e}"));
@@ -181,9 +181,9 @@ impl App {
 
     pub fn paste(&mut self) -> Option<String> {
         if self.clipboard.is_none() {
-            self.clipboard = arboard::Clipboard::new().ok();
+            self.clipboard = clipboard::Clipboard::new(self.ui().window()).ok();
         }
-        self.clipboard.as_mut()?.get_text().ok()
+        self.clipboard.as_mut()?.text()
     }
 
     pub fn connection(&self, id: &str) -> Connection {

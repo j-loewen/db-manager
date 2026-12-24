@@ -97,7 +97,7 @@ export global Theme {
     out property <brush> row-deleted: dark ? #45201F : #FBE3E1;
     out property <brush> row-conflict: dark ? #7A2320 : #F5B5AF;
     out property <length> radius: 8px;
-    out property <string> mono: "Consolas";
+    out property <string> mono: AppState.mono-font;
 
     /// 0 other, 1 keyword, 2 function, 3 type, 4 text, 5 number, 6 comment, 7 name, 8 parameter
     public pure function code(kind: int) -> color {
@@ -172,6 +172,16 @@ export global AppState {
     callback close-others(int);
     /// The app draws the title bar itself.
     in property <bool> own-frame;
+    /// The system draws nothing around the window (Linux).
+    in property <bool> frameless;
+    in property <string> mono-font: "Consolas";
+    /// Empty: the one of the system.
+    in property <string> ui-font;
+    in property <string> password-store: "Windows Credential Manager";
+    in property <string> windows-user: "Windows user";
+    in property <bool> can-drop: true;
+    callback toggle-maximized();
+    callback window-menu(length, length);
     in property <bool> maximized;
     in property <bool> maximize-hover;
     callback minimize-window();
@@ -478,6 +488,8 @@ export global ConnectState {
     in-out property <string> user;
     in-out property <string> password;
     in-out property <bool> save-password;
+    /// It is in the keyring, which is still locked.
+    in property <bool> password-locked;
     in property <bool> can-save-password;
     in-out property <string> database;
     in-out property <bool> trust;

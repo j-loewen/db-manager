@@ -1,12 +1,25 @@
 # DB Manager
 
 A fast, simple desktop app to browse, query and edit databases. Written in
-Rust with [Slint](https://slint.dev). Runs on Windows; it opens SQLite,
+Rust with [Slint](https://slint.dev). Runs on Windows and Linux; it opens SQLite,
 SQL Server, Oracle, PostgreSQL, MySQL and MariaDB.
+
+## Install
+
+**Windows:** `db-manager.exe` is the whole program; start it from any folder.
+
+**Linux** (64-bit Intel/AMD; Ubuntu 22.04, Debian 12, Fedora 36 or later):
+
+| File | |
+|---|---|
+| `.AppImage` | Runs without installing: `chmod +x db-manager-*.AppImage`, then start it |
+| `.deb` | Debian, Ubuntu: `sudo apt install ./db-manager_*_amd64.deb` |
+| `.rpm` | Fedora: `sudo dnf install ./db-manager-*.x86_64.rpm` |
+| `.tar.gz` | Others: `tar xf db-manager-*.tar.gz --strip-components=1 -C ~/.local` |
 
 ## What it does
 
-- **Browse:** open a file, drop it on the window or pass it on the command
+- **Browse:** open a file, drop it on the window (not under Wayland) or pass it on the command
   line. Tables open at once, whatever their size. Click a header to sort.
 - **Connect** (Ctrl+O): one dialog for files and servers. Favourites and recent
   connections are on the left. On the right you enter a new one, or paste a
@@ -14,8 +27,9 @@ SQL Server, Oracle, PostgreSQL, MySQL and MariaDB.
   Every start begins with nothing open. Query tabs come back and wait until you
   connect to their database.
 - **SQL Server:** with a SQL Server login or your Windows user. The tree lists all
-  databases of the server, or only one if you name it. Passwords are kept in
-  Windows Credential Manager, never in a file.
+  databases of the server, or only one if you name it.
+- **Passwords** are kept in Windows Credential Manager, on Linux in the keyring of the
+  desktop (GNOME Keyring, KWallet), never in a file.
 - **Oracle:** 12c or later, without any Oracle client software. Tables, views,
   procedures, functions and packages of all schemas that the login may see.
 - **PostgreSQL:** 12 or later. The tree lists all databases of the server, or only
@@ -83,7 +97,10 @@ SQL Server, Oracle, PostgreSQL, MySQL and MariaDB.
   `IDENTITY_INSERT`, which needs the right to alter the table. The server goes on after them. Only Oracle does not; there, `ALTER TABLE … MODIFY … GENERATED
   BY DEFAULT AS IDENTITY (START WITH LIMIT VALUE)` does it.
 - The type or constraints of an existing column cannot be changed here.
-- SQL Server: test servers often have a certificate that Windows does not
+- Linux: without a keyring, passwords are not saved, and the app asks for them.
+- Linux: "Windows user" for SQL Server signs in with Kerberos and needs a ticket (`kinit`).
+  This is not tested yet.
+- SQL Server: test servers often have a certificate that the system does not
   know. Turn on "Trust the server's certificate" for those only.
 - SQL Server: `GO` separates batches, as in Management Studio. After an error
   the next batches still run.
@@ -99,7 +116,7 @@ SQL Server, Oracle, PostgreSQL, MySQL and MariaDB.
 - Oracle: in a query, times with a time zone are shown in UTC, and XMLTYPE columns need
   `XMLSERIALIZE`. In tables both are shown as they are.
 - PostgreSQL: the connection is encrypted when the server offers it, and unencrypted
-  when it does not. An encrypted one needs a certificate that Windows knows, or "Trust
+  when it does not. An encrypted one needs a certificate that the system knows, or "Trust
   the server's certificate". Kerberos and client certificates are not supported.
 - PostgreSQL: after an error inside `BEGIN`, the server refuses everything until
   *Rollback*. *Commit* then takes everything back too, and says so.
@@ -109,7 +126,7 @@ SQL Server, Oracle, PostgreSQL, MySQL and MariaDB.
   transaction. For a view the server allows new columns only at the end.
 - PostgreSQL: `COPY … FROM STDIN` and `\` commands belong to `psql` and do not work here.
 - MySQL: the connection is encrypted when the server offers it. A new server makes its own
-  certificate, which Windows does not know: turn on "Trust the server's certificate" if
+  certificate, which the system does not know: turn on "Trust the server's certificate" if
   you know the server.
 - MySQL: every change of the structure is permanent at once, also inside `BEGIN`. When a
   changed trigger or index cannot be saved, the version before is made again.
@@ -130,8 +147,8 @@ SQL Server, Oracle, PostgreSQL, MySQL and MariaDB.
   read them as text.
 - The SQL editor has no support for input methods (Chinese, Japanese, Korean).
 
-Settings are in `%APPDATA%`, history and the log in `%LOCALAPPDATA%`; the exact
-folder is shown under Settings. `DB_MANAGER_HOME` puts everything in another
+Settings are in `%APPDATA%`, history and the log in `%LOCALAPPDATA%`; on Linux in
+`~/.config` and `~/.local/share`. The exact folder is shown under Settings. `DB_MANAGER_HOME` puts everything in another
 folder, for example for tests.
 
 ## Development
@@ -142,6 +159,10 @@ cargo run -p db-manager -- <file>
 cargo test --workspace
 cargo clippy --workspace --all-targets --all-features -- -D warnings
 ```
+
+On Linux, building needs a C compiler and `libfontconfig1-dev libxkbcommon-dev libssl-dev`
+(Debian, Ubuntu). `packaging/linux/package.sh` packs the release build into `dist/`.
+A tag such as `v0.2.0` builds everything on GitHub and publishes it as a release.
 
 The tests for SQL Server need a server and create the database
 `db_manager_test` on it. Without this variable they do nothing:

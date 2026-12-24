@@ -53,8 +53,6 @@ jobs:
           path: target/release/db-manager.exe
           if-no-files-found: error
 
-  # Linux support comes later; until then the code must at least
-  # compile, pass clippy and pass the platform-independent tests there.
   linux:
     name: Linux (clippy, tests)
     runs-on: ubuntu-latest
