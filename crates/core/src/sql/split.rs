@@ -78,7 +78,7 @@ pub fn statements(sql: &str, code: &[Token], loose: bool, db: DbKind) -> Vec<Pie
             let w = word(i);
             waiting = w == "WITH" || w == "EXPLAIN";
             needs_rows = w == "INSERT" || w == "REPLACE";
-            (open, ended) = (usize::from(plsql && w == "BEGIN"), false);
+            (open, ended) = (usize::from((plsql && w == "BEGIN") || (mysql && verb == Verb::Block)), false);
         } else if plsql && is_unit(verb) {
             match word(i).as_str() {
                 "BEGIN" => open += 1,
@@ -104,12 +104,23 @@ pub fn statements(sql: &str, code: &[Token], loose: bool, db: DbKind) -> Vec<Pie
                 TokenKind::Close => open == 0,
                 _ => matches!(
                     word(i - 1).as_str(),
-                    "BEGIN" | "THEN" | "ELSE" | "DO" | "LOOP" | "REPEAT" | "ROW" | "DETERMINISTIC" | "SQL" | "DATA"
+                    "BEGIN"
+                        | "THEN"
+                        | "ELSE"
+                        | "DO"
+                        | "LOOP"
+                        | "REPEAT"
+                        | "ROW"
+                        | "DETERMINISTIC"
+                        | "SQL"
+                        | "DATA"
+                        | "ATOMIC"
                 ),
             };
             match word(i).as_str() {
                 "BEGIN" | "CASE" | "LOOP" | "WHILE" if word(i - 1) != "END" => open += 1,
-                "IF" | "REPEAT" if first && word(i - 1) != "END" => open += 1,
+                // MariaDB: FOR i IN 1..3 DO … END FOR
+                "IF" | "REPEAT" | "FOR" if first && word(i - 1) != "END" => open += 1,
                 "END" => open = open.saturating_sub(1),
                 _ => {}
             }
@@ -173,6 +184,10 @@ pub fn is_unit(verb: Verb) -> bool {
 /// Between CREATE and what it makes, MySQL can say a lot:
 /// `ALGORITHM = MERGE DEFINER = a@b SQL SECURITY INVOKER`.
 fn first_verb_mysql(word: &dyn Fn(usize) -> String, i: usize) -> Verb {
+    // MariaDB's block outside of a routine.
+    if word(i) == "BEGIN" && word(i + 1) == "NOT" && word(i + 2) == "ATOMIC" {
+        return Verb::Block;
+    }
     if word(i) != "CREATE" {
         // ALTER PROCEDURE changes only its settings.
         return if word(i) == "ALTER" { Verb::Alter } else { first_verb(word, i) };
@@ -628,6 +643,10 @@ mod tests {
             ),
             ["select 1", "create procedure p() begin select 1; end", "select '$$'", "select 3", "select 4"]
         );
+        let two =
+            s("begin not atomic for i in 1..3 do set @a = i; end for; if @a > 1 then select 1; end if; end; select 2");
+        assert_eq!((two.len(), two[1]), (2, "select 2"));
+        assert_eq!(s("begin; select 1; commit"), ["begin", "select 1", "commit"]);
         assert_eq!(s("/*!40101 SET NAMES utf8 */;\nselect 1"), ["/*!40101 SET NAMES utf8 */", "select 1"]);
         assert_eq!(s("begin; select 1; end").len(), 3);
         assert!(crate::sql::format::format("DELIMITER //\nselect 1//", DbKind::MySql, &Default::default()).is_err());

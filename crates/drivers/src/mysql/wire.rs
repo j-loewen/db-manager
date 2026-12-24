@@ -8,9 +8,11 @@ use bytes::{Buf, BufMut, Bytes, BytesMut};
 use dbm_core::sql::token::{TokenKind, tokenize, unquote};
 use dbm_core::value::BIG;
 use dbm_core::{Connection, Value};
+use ed25519_dalek::hazmat::{ExpandedSecretKey, raw_sign};
+use ed25519_dalek::{Signer, SigningKey, VerifyingKey};
 use rsa::pkcs8::DecodePublicKey;
 use sha1::Sha1;
-use sha2::{Digest, Sha256};
+use sha2::{Digest, Sha256, Sha512};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
@@ -288,6 +290,23 @@ fn sha2_password(password: &[u8], salt: &[u8]) -> Vec<u8> {
     once.iter().zip(mixed).map(|(a, b)| a ^ b).collect()
 }
 
+/// MariaDB's "ed25519": like the signature of that name, but the password
+/// stands in the place of the key.
+fn ed25519_password(password: &[u8], salt: &[u8]) -> Vec<u8> {
+    let secret = ExpandedSecretKey::from_bytes(&Sha512::digest(password).into());
+    raw_sign::<Sha512>(&secret, salt, &VerifyingKey::from(&secret)).to_bytes().to_vec()
+}
+
+/// MariaDB's "parsec": the server says how the key is made of the password,
+/// and both sides add a random part to what is signed.
+fn parsec_password(password: &[u8], salt: &[u8], how: &[u8], own: [u8; 32]) -> Option<Vec<u8>> {
+    let [b'P', times @ 0..=10, key_salt @ ..] = how else { return None };
+    let mut key = [0; 32];
+    pbkdf2::pbkdf2_hmac::<Sha512>(password, key_salt, 1024 << times, &mut key);
+    let signed = SigningKey::from_bytes(&key).sign(&[salt, &own].concat());
+    Some([&own[..], &signed.to_bytes()].concat())
+}
+
 /// For connections without encryption: only the server can read it.
 fn sealed_password(password: &[u8], salt: &[u8], key: &[u8]) -> Option<Vec<u8>> {
     let key = rsa::PublicKey::from_public_key_pem(std::str::from_utf8(key).ok()?.trim()).ok()?;
@@ -452,6 +471,9 @@ impl Client {
                 "sha256_password" if password.is_empty() => vec![0],
                 // Asks for the server's key.
                 "sha256_password" => vec![1],
+                "client_ed25519" => ed25519_password(&password, salt),
+                // Asks how the key is made.
+                "parsec" => Vec::new(),
                 _ => return None,
             })
         };
@@ -493,7 +515,7 @@ impl Client {
                     let mut r = Reader(body);
                     plugin = string(&r.until_zero());
                     salt = r.0.to_vec();
-                    salt.truncate(20);
+                    salt.truncate(if matches!(&*plugin, "client_ed25519" | "parsec") { 32 } else { 20 });
                     let Some(p) = proof(&plugin, &salt) else {
                         return Err(DbError::new(format!(
                             "This login signs in with \"{plugin}\", which is not supported{}.",
@@ -503,6 +525,10 @@ impl Client {
                     self.send(&p).await?;
                 }
                 Some(1) => match (&*plugin, &body[..]) {
+                    ("parsec", how) => {
+                        let signed = parsec_password(&password, &salt, how, rand::random()).ok_or_else(unexpected)?;
+                        self.send(&signed).await?;
+                    }
                     // The server knew the password already.
                     ("caching_sha2_password", [3]) => {}
                     ("caching_sha2_password", [4]) if encrypted => {
@@ -540,7 +566,11 @@ impl Client {
         }
         // With these a text would mean something else than the window shows.
         let old = mode.to_text().into_owned();
-        let keep = |m: &&str| !matches!(*m, "NO_BACKSLASH_ESCAPES" | "ANSI_QUOTES" | "ANSI" | "");
+        // MariaDB's names of other products bring ANSI_QUOTES with them.
+        let keep = |m: &&str| {
+            let quotes = ["ANSI_QUOTES", "ANSI", "ORACLE", "MSSQL", "POSTGRESQL", "DB2", "MAXDB"];
+            !m.is_empty() && *m != "NO_BACKSLASH_ESCAPES" && !quotes.contains(m)
+        };
         self.mode = old.split(',').filter(keep).collect::<Vec<_>>().join(",");
         if self.mode != old {
             let set = format!("SET SESSION sql_mode = {}", text(&self.mode));
@@ -887,7 +917,7 @@ pub fn text(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dbm_core::value::hex;
+    use dbm_core::value::{hex, unhex};
 
     #[test]
     fn values() {
@@ -933,5 +963,18 @@ mod tests {
             hex(&sha2_password(b"secret", &salt)),
             "746EBE205D56A0707ACB3E796E834E0DD7B1D61743B26BD5202C7A623230C7C9"
         );
+        // What MariaDB 12.3 keeps for the password "a" fits to what is signed.
+        let fits = |public: &str, text: &[u8], signed: &[u8]| {
+            let key = VerifyingKey::try_from(&unhex(public).unwrap()[..]).unwrap();
+            key.verify_strict(text, &signed.try_into().unwrap()).unwrap();
+        };
+        let salt = [7; 32];
+        let public = "1AF4668BDBA78058C90FDB0A8DAABF4F708BD4B98ED822E9CF9238DA09C1EC48";
+        fits(public, &salt, &ed25519_password(b"a", &salt));
+        let how = [&[b'P', 0][..], &unhex("9AA6469B5F7B7907395D9F7A8EBFC656BCE2").unwrap()].concat();
+        let answer = parsec_password(b"a", &salt, &how, [9; 32]).unwrap();
+        let public = "7390BE3FEC6DF55F869736D374EB3DD4E8D32804DAE5EF6B8CF0D520A8D6E7A7";
+        fits(public, &[salt, [9; 32]].concat(), &answer[32..]);
+        assert_eq!(parsec_password(b"a", &salt, b"X", [9; 32]), None);
     }
 }

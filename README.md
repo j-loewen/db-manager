@@ -2,7 +2,7 @@
 
 A fast, simple desktop app to browse, query and edit databases. Written in
 Rust with [Slint](https://slint.dev). Runs on Windows; it opens SQLite,
-SQL Server, Oracle, PostgreSQL and MySQL.
+SQL Server, Oracle, PostgreSQL, MySQL and MariaDB.
 
 ## What it does
 
@@ -20,8 +20,8 @@ SQL Server, Oracle, PostgreSQL and MySQL.
   procedures, functions and packages of all schemas that the login may see.
 - **PostgreSQL:** 12 or later. The tree lists all databases of the server, or only
   one if you name it, with tables, views, procedures and functions of all schemas.
-- **MySQL:** 5.7 or later, tested with 8.4. The tree lists all databases of the server, or
-  only one if you name it. MariaDB speaks the same protocol, but it was not tested.
+- **MySQL and MariaDB:** MySQL 5.7 or later, tested with 8.4; MariaDB tested with 12.3. The
+  tree lists all databases of the server, or only one if you name it.
 - **Indexes and triggers** are listed below their table in the tree.
   Each opens on a page of its own.
 - **SQL on every structure page:** the SQL is at the top. For views, indexes and
@@ -119,6 +119,10 @@ SQL Server, Oracle, PostgreSQL and MySQL.
   (`POINT` and the like) are shown, but cannot be edited.
 - MySQL: `BEGIN … END` is understood without `DELIMITER`; scripts that have it work too.
   `LOAD DATA LOCAL` is refused, so that no server can ask for files of this computer.
+- MariaDB: signs in with `mysql_native_password`, `ed25519` or `parsec`.
+  A `json` column is shown as `longtext`, because that is what the server makes of it.
+  Sequences are not listed in the tree. Of tables with a history (`WITH SYSTEM VERSIONING`)
+  the rows of now are shown; `FOR SYSTEM_TIME` in a query shows the others.
 - MySQL: events are not listed in the tree. `SHOW EVENTS` in a query shows them.
 - The formatter leaves procedures and SQL with `IF`, `WHILE` or `BEGIN` as
   they are, and says so.
@@ -164,6 +168,8 @@ users with such names:
 ```
 DB_MANAGER_TEST_MYSQL='host:3306|user|password'
 ```
+
+The same tests run against MariaDB, when the variable names such a server.
 
 In the last two a further part, `|trust`, accepts any certificate.
 

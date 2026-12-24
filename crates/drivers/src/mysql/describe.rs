@@ -20,7 +20,7 @@ fn opt(v: Option<&Value>) -> Option<String> {
 
 pub async fn objects(c: &mut Client) -> Result<Vec<ObjectInfo>> {
     let sql = "SELECT CASE WHEN TABLE_TYPE LIKE '%VIEW' THEN 'v' ELSE 'r' END, TABLE_NAME, NULL, ''
-         FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE()
+         FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_TYPE <> 'SEQUENCE'
          UNION ALL
          SELECT 'i', INDEX_NAME, TABLE_NAME, CONCAT_WS(', ', CASE WHEN INDEX_NAME = 'PRIMARY' THEN 'primary key'
          WHEN MIN(NON_UNIQUE) = 0 THEN 'unique' END, CASE WHEN MAX(INDEX_TYPE) <> 'BTREE' THEN LOWER(MAX(INDEX_TYPE)) END)
@@ -30,7 +30,7 @@ pub async fn objects(c: &mut Client) -> Result<Vec<ObjectInfo>> {
          WHERE TRIGGER_SCHEMA = DATABASE()
          UNION ALL
          SELECT ROUTINE_TYPE, ROUTINE_NAME, NULL, '' FROM information_schema.ROUTINES
-         WHERE ROUTINE_SCHEMA = DATABASE()";
+         WHERE ROUTINE_SCHEMA = DATABASE() AND ROUTINE_TYPE <> 'PACKAGE BODY'";
     let rows = c.read(sql, &[]).await?;
     let object = |r: &Vec<Value>| {
         let kind = match s(&r[0]).as_str() {
@@ -39,6 +39,8 @@ pub async fn objects(c: &mut Client) -> Result<Vec<ObjectInfo>> {
             "t" => ObjectKind::Trigger,
             "PROCEDURE" => ObjectKind::Procedure,
             "FUNCTION" => ObjectKind::Function,
+            // MariaDB's, in the language of Oracle.
+            "PACKAGE" => ObjectKind::Package,
             _ => ObjectKind::Table,
         };
         let name = s(&r[1]);
@@ -83,13 +85,26 @@ pub async fn definition(c: &mut Client, name: &str) -> Result<String> {
          WHERE ROUTINE_SCHEMA = DATABASE() AND ROUTINE_NAME = {} ORDER BY 1",
         text(name)
     );
-    let mut parts = Vec::new();
+    let (mut parts, mut packages) = (Vec::new(), Vec::new());
     // A procedure and a function can have the same name.
     for r in c.read(&sql, &[]).await? {
         let what = s(&r[0]);
         let sql = show_create(c, &what, name, 2).await?;
+        if c.maria {
+            let sql = sql.trim_end().replacen("CREATE ", "CREATE OR REPLACE ", 1);
+            if what.starts_with("PACKAGE") {
+                packages.push(format!("{sql} //\n"));
+            } else {
+                parts.push(sql);
+            }
+            continue;
+        }
         let drop = format!("DROP {what} {}", KIND.quote(name));
         parts.push(format!("-- MySQL cannot replace it: to change it, first run {drop};\n{}", sql.trim_end()));
+    }
+    if !packages.is_empty() {
+        let text = packages.join("\n");
+        parts.push(format!("SET sql_mode = 'ORACLE';\nDELIMITER //\n{text}DELIMITER ;\nSET sql_mode = DEFAULT"));
     }
     if parts.is_empty() {
         return Err(DbError::new(format!("There is no {name} any more.")));
@@ -147,6 +162,9 @@ fn view_lines(sql: &str) -> String {
 
 async fn columns(c: &mut Client, table: &str) -> Result<Vec<ColumnInfo>> {
     let maria = c.maria;
+    // MySQL gives expressions with a backslash before each quote; MariaDB
+    // gives them as they are written in SQL.
+    let written = move |e: String| if maria { e } else { e.replace("\\'", "'") };
     let sql = format!(
         "SELECT COLUMN_NAME, COLUMN_TYPE, IS_NULLABLE, COLUMN_DEFAULT, EXTRA, GENERATION_EXPRESSION
          FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = {} ORDER BY ORDINAL_POSITION",
@@ -164,7 +182,7 @@ async fn columns(c: &mut Client, table: &str) -> Result<Vec<ColumnInfo>> {
                 || d.to_uppercase().starts_with("CURRENT_TIMESTAMP");
             match () {
                 () if !expression => text(&d),
-                () => d.replace("\\'", "'"),
+                () => written(d),
             }
         });
         let mut column = ColumnInfo {
@@ -173,7 +191,7 @@ async fn columns(c: &mut Client, table: &str) -> Result<Vec<ColumnInfo>> {
             not_null: s(&r[2]) == "NO",
             auto: extra.contains("AUTO_INCREMENT"),
             generated: computed.is_some(),
-            default: computed.map(|e| e.replace("\\'", "'")).or(default),
+            default: computed.map(written).or(default),
             type_name,
             ..Default::default()
         };
@@ -188,7 +206,7 @@ fn index_lines(create: &str) -> Vec<(String, String)> {
     let line = |line: &str| {
         let line = line.trim().trim_end_matches(',');
         let (words, rest) = line.split_once("KEY `")?;
-        if !matches!(words, "" | "UNIQUE " | "FULLTEXT " | "SPATIAL ") {
+        if !matches!(words, "" | "UNIQUE " | "FULLTEXT " | "SPATIAL " | "VECTOR ") {
             return None;
         }
         // The name ends at a single `.

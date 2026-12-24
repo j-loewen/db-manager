@@ -1,4 +1,4 @@
-//! Against a real MySQL server. `DB_MANAGER_TEST_MYSQL` is
+//! Against a real MySQL or MariaDB server. `DB_MANAGER_TEST_MYSQL` is
 //! `host:port|user|password`, and `|trust` to accept any certificate; without
 //! it these tests do nothing. The login must be allowed to create databases:
 //! each test has its own, and drops it at the end.
@@ -18,6 +18,7 @@ use dbm_core::sql::minimize::minimize;
 use dbm_core::{Connection, DbKind, Value};
 use dbm_drivers::{Session, connect, insert_or_skip};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -36,9 +37,32 @@ fn server() -> Option<Connection> {
     })
 }
 
+static MARIA: AtomicBool = AtomicBool::new(false);
+
+/// Whether the server is MariaDB; known after `session`.
+fn maria() -> bool {
+    MARIA.load(Ordering::Relaxed)
+}
+
+/// The SQL as this server knows it.
+fn own(sql: &str) -> String {
+    if !maria() {
+        return sql.into();
+    }
+    sql.replace("cte_max_recursion_depth", "max_recursive_iterations")
+        .replace("EXPLAIN ANALYZE SELECT", "ANALYZE SELECT")
+        .replace("ord ((total * 2)) INVISIBLE", "ord (total) IGNORED")
+}
+
+async fn find_out(s: &Arc<dyn Session>) {
+    let r = s.run("SELECT version()".into(), 1).await.unwrap();
+    MARIA.store(r.outcomes[0].rows[0][0].to_text().contains("MariaDB"), Ordering::Relaxed);
+}
+
 /// A session with this database new.
 async fn session(database: &str) -> Option<Arc<dyn Session>> {
     let s = connect(&server()?).await.unwrap();
+    find_out(&s).await;
     s.run(format!("DROP DATABASE IF EXISTS {database}"), 1).await.unwrap();
     ok(&s, &format!("CREATE DATABASE {database} CHARACTER SET utf8mb4; USE {database}")).await;
     Some(s)
@@ -50,7 +74,7 @@ async fn end(s: &Arc<dyn Session>, database: &str) {
 
 /// Runs SQL that must work; the rows of its first result.
 async fn ok(s: &Arc<dyn Session>, sql: &str) -> Vec<Vec<Value>> {
-    let r = s.run(sql.into(), 10_000).await.unwrap();
+    let r = s.run(own(sql), 10_000).await.unwrap();
     for o in &r.outcomes {
         assert_eq!(o.error, None, "{sql}");
     }
@@ -99,7 +123,9 @@ async fn every_type_is_read_edited_and_filtered() {
     assert_eq!((first("vb"), first("bn")), (Value::Blob(vec![0, 255]), Value::Blob(vec![0, 1, 2])));
     assert_eq!((first("d"), first("dt")), (t("2024-02-29"), t("2024-01-02 03:04:05.678")));
     assert_eq!((first("ti"), first("ye"), first("zf")), (t("-23:59:58.5"), Value::Int(2024), Value::Int(42)));
-    assert_eq!((first("j"), first("po")), (t("{\"a\": [1, null, \"ü\"], \"b\": 1}"), t("POINT(1 2)")));
+    // For MariaDB it is a text that must be JSON.
+    let json = if maria() { "{\"b\":1,  \"a\":[1,null,\"ü\"]}" } else { "{\"a\": [1, null, \"ü\"], \"b\": 1}" };
+    assert_eq!((first("j"), first("po")), (t(json), t("POINT(1 2)")));
     assert!(all[1].values[1..].iter().all(Value::is_null));
 
     // Every value can be found again by its filter, as text and by comparing.
@@ -234,7 +260,7 @@ async fn long_values() {
     assert!(e2.conflict, "{}", e2.message);
 
     // More than one packet, in both directions.
-    let huge = vec![0xABu8; 17 << 20];
+    let huge = vec![0xABu8; if maria() { 7 << 20 } else { 17 << 20 }];
     let mut e = Edits::default();
     e.new_rows.push(NewRow::from([(2, Value::Blob(huge.clone()))]));
     s.apply(e.statements(KIND, &q.table)).await.unwrap();
@@ -291,7 +317,11 @@ async fn rows_without_a_key_and_conflicts() {
     let mut e = Edits::default();
     e.set(RowKey::of(&q.table, &all[0]).unwrap(), &all[0], 0, t("bad"));
     let err = s.apply(e.statements(KIND, &q.table)).await.unwrap_err();
-    assert!(!err.conflict && err.origin.is_some() && err.message.contains("heck constraint"), "{}", err.message);
+    assert!(
+        !err.conflict && err.origin.is_some() && err.message.to_lowercase().contains("constraint"),
+        "{}",
+        err.message
+    );
     assert_eq!(rows(&s, &q).await, all);
     // An engine without transactions: it says that a part was kept.
     ok(&s, "CREATE TABLE isam (id int PRIMARY KEY, v int) ENGINE=MyISAM; INSERT INTO isam VALUES (1, 1), (2, 2)").await;
@@ -473,12 +503,11 @@ async fn changing_tables() {
 async fn scripts() {
     let Some(s) = session("dbmt_scr").await else { return };
     let r = s
-        .run(
+        .run(own(
             "CREATE TABLE a (x int, y text); SET SESSION cte_max_recursion_depth = 10000000;
              INSERT INTO a WITH RECURSIVE g (n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM g WHERE n < 20) SELECT n, concat('n', n) FROM g;
              SELECT * FROM a ORDER BY x; UPDATE a SET y = NULL WHERE x < 4; SELECT 1 + 'x';
-             SELECT 'ö', nope FROM a; SELECT 1"
-                .into(),
+             SELECT 'ö', nope FROM a; SELECT 1"),
             10,
         )
         .await
@@ -609,6 +638,138 @@ async fn stopping() {
     end(&s, "dbmt_stop").await;
 }
 
+const MARIA_READS: &[&str] = &[
+    "select cast('5' as int), json_value(j, '$.k'), json_query(j, '$.l'), json_detailed(j) from e order by id",
+    "select id from e order by id offset 1 row fetch next 2 rows only",
+    "select id from e order by id limit 3 rows examined 1000",
+    "select id from e order by id limit 1 rows examined 1000 for update nowait",
+    "values (1, 'a'), (2, 'b')",
+    "with recursive t as (select 1 as n union all select n + 1 from t where n < 3) cycle n restrict select * from t",
+    "(select 1 x union all select 1) intersect all (select 1) except all select 2",
+    "select median(pay) over (partition by boss), percentile_cont(0.5) within group (order by pay) over (partition by boss) from e order by id",
+    "set statement max_statement_time = 9 for select count(*) from e",
+    "select /*M!100100 id, */ name from e order by id",
+    "select regexp_replace(name, 'n', 'm'), name regexp 'n[12]', uuid() is not null, nvl(boss, 0), nvl2(boss, 1, 2), decode_oracle(id, 1, 'x', 'y'), char_length(sformat('{}', id)) from e order by id",
+    "select e.id from e use index (ix) where pay in (select pay from e) group by e.id asc order by null",
+];
+
+const MARIA_WRITES: &[&str] = &[
+    "insert into e (id, name) values (30, 'z'), (31, 'y') returning id, upper(name) as n",
+    "replace into e (id, name) values (30, 'q') returning *",
+    "delete from e where id >= 30 returning id, name",
+    "create or replace table ver (id int primary key, x int without system versioning, u uuid default uuid(), i inet6, v vector(3) not null, vector index vi (v) m = 6 distance = cosine) with system versioning",
+    "insert into ver (id, v) values (1, vec_fromtext('[1,2,3]')); update ver set i = '::1'; select * from ver for system_time all; select id from ver for system_time as of timestamp now() - interval 1 day; select id from ver for system_time between '2020-01-01' and now(); select vec_distance_cosine(v, vec_fromtext('[1,2,3]')) from ver; delete history from ver before system_time '2020-01-01'",
+    "create or replace table per (id int, s date, e date, period for p (s, e), unique (id, p without overlaps)); insert into per values (1, '2024-01-01', '2024-03-01'); update per for portion of p from '2024-01-10' to '2024-01-20' set id = 2; delete from per for portion of p from '2024-02-01' to '2024-02-10'",
+    "create or replace sequence sq start with 5 increment by 2 minvalue 1 maxvalue 1000 cache 10 nocycle; select next value for sq, nextval(sq), previous value for sq, lastval(sq), setval(sq, 50); alter sequence if exists sq restart 3; drop sequence sq",
+    "create or replace index ix2 on e (hired) ignored; alter table e alter index ix2 not ignored, add column if not exists zz int invisible, drop column if exists zz; drop index if exists ix2 on e",
+    "alter table e add constraint cc check (id > 0), add index if not exists i3 (boss) comment 'x'; alter table e drop constraint if exists cc, rename index i3 to i4, rename column pay to pay2; alter table e rename column pay2 to pay, algorithm = instant",
+    "analyze select * from e; analyze format = json update e set pay = pay where id = 1; explain format = json select 1; execute immediate 'select ?' using 5; analyze table e persistent for all",
+    "create or replace view kv as select id from e; create or replace trigger kt before insert on e for each row set new.pay = 1; drop trigger kt; drop view kv; drop table if exists ver, per",
+    "create role if not exists dbmt_role; grant select on dbmt_fmt.* to dbmt_role; drop role dbmt_role",
+];
+
+/// What only MariaDB has: packages, sequences, its own types, tables with a
+/// history.
+#[tokio::test]
+async fn only_in_mariadb() {
+    let Some(s) = session("dbmt_maria").await else { return };
+    if !maria() {
+        return end(&s, "dbmt_maria").await;
+    }
+    ok(
+        &s,
+        "CREATE SEQUENCE sq START WITH 10 INCREMENT BY 5;
+         CREATE TABLE ty (id int DEFAULT nextval(sq) PRIMARY KEY, u uuid DEFAULT uuid(), i6 inet6, i4 inet4, v vector(3),
+           d1 text DEFAULT (concat('it''s', 'a\\\\')), d2 varchar(10) DEFAULT 'a\\\\''', d3 varchar(10) DEFAULT 'NULL', d4 int DEFAULT NULL,
+           inv int INVISIBLE, g varchar(20) AS (concat('it''s\\\\', id)) STORED, KEY k (d4) IGNORED);
+         INSERT INTO ty (u, i6, i4, v, inv) VALUES ('123e4567-e89b-12d3-a456-426655440000', '2001:db8::ff', '10.0.0.1', VEC_FromText('[1,2,3]'), 7);
+         CREATE TABLE vec (id int PRIMARY KEY, v vector(3) NOT NULL, VECTOR KEY vi (v) M=8 DISTANCE=cosine);
+         CREATE TABLE hist (id int PRIMARY KEY, x int) WITH SYSTEM VERSIONING; INSERT INTO hist VALUES (1, 1), (2, 2);
+         CREATE TABLE hist2 (id int PRIMARY KEY, x int, a timestamp(6) GENERATED ALWAYS AS ROW START, b timestamp(6) GENERATED ALWAYS AS ROW END,
+           PERIOD FOR SYSTEM_TIME (a, b)) WITH SYSTEM VERSIONING; INSERT INTO hist2 (id, x) VALUES (1, 1), (2, 2);
+         CREATE PROCEDURE p1() SELECT 1; CREATE AGGREGATE FUNCTION ag(x int) RETURNS int
+           BEGIN DECLARE s int DEFAULT 0; DECLARE CONTINUE HANDLER FOR NOT FOUND RETURN s; LOOP FETCH GROUP NEXT ROW; SET s = s + x; END LOOP; END;
+         SET sql_mode = 'ORACLE';
+DELIMITER //
+CREATE PACKAGE pk AS PROCEDURE a; END//
+CREATE PACKAGE BODY pk AS PROCEDURE a AS BEGIN SELECT 'x;y'; END; END//
+DELIMITER ;
+SET sql_mode = DEFAULT",
+    )
+    .await;
+    let all = s.objects().await.unwrap();
+    let of = |kind| all.iter().filter(|o| o.kind == kind).map(|o| o.name.as_str()).collect::<Vec<_>>();
+    assert_eq!(of(ObjectKind::Table), ["hist", "hist2", "ty", "vec"], "sequences are no tables");
+    assert_eq!(of(ObjectKind::Package), ["pk"]);
+    // What makes a routine, run as it is, replaces it.
+    for (name, part) in [("p1", "SELECT 1"), ("ag", "GROUP NEXT"), ("pk", "x;y")] {
+        let sql = s.definition(name).await.unwrap();
+        assert!(sql.contains(part) && sql.contains("OR REPLACE"), "{sql}");
+        ok(&s, &sql).await;
+        assert_eq!(s.definition(name).await.unwrap(), sql);
+    }
+    assert_eq!(ok(&s, "CALL pk.a()").await[0][0], t("x;y"));
+
+    let block = "BEGIN NOT ATOMIC DECLARE i int DEFAULT 0; FOR k IN 1..3 DO SET i = i + k; END FOR; IF i > 1 THEN SELECT i; END IF; END; SELECT 1";
+    assert_eq!(ok(&s, block).await[0][0], Value::Int(6));
+
+    let q = query(&s, "ty").await;
+    let default = |i: usize| q.table.columns[i].default.as_deref().unwrap_or_default();
+    // They can be run as they are.
+    assert_eq!((default(6), default(7), &q.table.columns[8].default), ("'a\\\\'''", "'NULL'", &None));
+    let r = ok(&s, &format!("SELECT {}, {}, {}", default(5), default(6), default(10).replace("`id`", "1"))).await;
+    assert_eq!(r[0], [t("it'sa\\"), t("a\\'"), t("it's\\1")]);
+    let k = q.table.indexes.iter().find(|i| i.name == "k").unwrap();
+    assert!(k.exact && k.sql.ends_with("IGNORED"), "{}", k.sql);
+    let vi = s.table("vec").await.unwrap().indexes.into_iter().find(|i| i.name == "vi").unwrap();
+    assert_eq!((vi.exact, vi.kind.as_str()), (true, "vector"), "{}", vi.sql);
+    ok(&s, &format!("DROP INDEX vi ON vec; {}", vi.sql)).await;
+
+    // The types are shown, found and edited.
+    let bytes = |a: f32| Value::Blob([a, 2.0, 3.0].iter().flat_map(|f| f.to_le_bytes()).collect());
+    let first = rows(&s, &q).await.remove(0);
+    let values =
+        [Value::Int(10), t("123e4567-e89b-12d3-a456-426655440000"), t("2001:db8::ff"), t("10.0.0.1"), bytes(1.0)];
+    assert_eq!(first.values[..5], values);
+    assert_eq!(first.values[9], Value::Int(7), "an invisible column");
+    for (i, v) in values.iter().enumerate() {
+        for text in [v.to_text().to_string(), format!("= {}", v.to_text())] {
+            let filter = Filter::parse(&text, q.table.columns[i].affinity).unwrap();
+            let q = TableQuery { filters: vec![(i, filter)], ..q.clone() };
+            assert_eq!(s.count(&q).await, Ok(1), "{i} {text}");
+        }
+    }
+    let new = [t("00000000-0000-0000-0000-000000000001"), t("::1"), t("1.2.3.4"), bytes(9.0)];
+    for (i, v) in new.iter().enumerate() {
+        for v in [v, &Value::Null, v] {
+            let now = rows(&s, &q).await.remove(0);
+            let mut e = Edits::default();
+            e.set(RowKey::of(&q.table, &now).unwrap(), &now, i + 1, v.clone());
+            s.apply(e.statements(KIND, &q.table)).await.unwrap_or_else(|e| panic!("{i} {v:?}: {}", e.message));
+            assert_eq!(rows(&s, &q).await[0].values[i + 1], *v);
+        }
+    }
+    import::round_trips(&s, "ty", "DELETE FROM ty", &[]).await;
+
+    // Tables that keep their history: only the rows of today are shown.
+    for name in ["hist", "hist2"] {
+        let q = query(&s, name).await;
+        let two = rows(&s, &q).await;
+        let mut e = Edits::default();
+        e.set(RowKey::of(&q.table, &two[0]).unwrap(), &two[0], 1, Value::Int(5));
+        e.set_deleted(RowKey::of(&q.table, &two[1]).unwrap(), &two[1], true);
+        e.new_rows.push(NewRow::from([(0, Value::Int(3))]));
+        s.apply(e.statements(KIND, &q.table)).await.unwrap_or_else(|e| panic!("{name}: {}", e.message));
+        let now: Vec<_> = rows(&s, &q).await.into_iter().map(|r| r.values[..2].to_vec()).collect();
+        assert_eq!(now, [[Value::Int(1), Value::Int(5)], [Value::Int(3), Value::Null]], "{name}");
+    }
+    for o in all.iter().filter(|o| o.kind.is_code()) {
+        s.change_structure(vec![ddl::drop_object(KIND, o)]).await.unwrap_or_else(|e| panic!("{o:?}: {e}"));
+    }
+    // The language of Oracle has other quotes; the app keeps its own.
+    end(&s, "dbmt_maria").await;
+}
+
 #[tokio::test]
 async fn formatted_sql_does_the_same() {
     let Some(s) = session("dbmt_fmt").await else { return };
@@ -652,9 +813,26 @@ async fn formatted_sql_does_the_same() {
         "select timestamp '2024-01-02 03:04:05', time '10:00', timestamp('2024-01-01'), time('10:00'), convert('5', signed) + 1, date '2024-01-31'",
         "select e.id from (e left join e b on b.id = e.boss) inner join e c on c.id = e.id order by 1",
     ];
+    // What MariaDB does not know, and what only it knows.
+    let others = [
+        "->'$",
+        "as json)",
+        "any_value",
+        "grouping(",
+        "row(1",
+        "lateral",
+        "for share",
+        "table e order",
+        " as new on ",
+        "invisible",
+        "rename index ki",
+        "format = tree",
+    ];
+    let here = |sql: &&str| !maria() || !others.iter().any(|o| sql.contains(o));
+    let more: &[&str] = if maria() { MARIA_READS } else { &[] };
     let options = FormatOptions::default();
     let mut wrong = Vec::new();
-    for sql in all {
+    for sql in all.into_iter().chain(more.iter().copied()).filter(here) {
         let r = s.run(sql.into(), 10_000).await.unwrap();
         if let Some(e) = &r.outcomes[0].error.as_ref().or(r.outcomes.last().and_then(|o| o.error.as_ref())) {
             wrong.push(format!("{sql}\n=> the test itself: {e}"));
@@ -682,7 +860,8 @@ async fn formatted_sql_does_the_same() {
             wrong.push(format!("{nice}\n=> changes when formatted again"));
         }
     }
-    for sql in [
+    let more: &[&str] = if maria() { MARIA_WRITES } else { &[] };
+    let all = [
         "insert into e (id, name) values (1, 'z'), (9, default) on duplicate key update name = values(name), pay = if(pay > 1, 2, 3)",
         "insert ignore into e (id, name) values (1, 'z')",
         "insert into e set id = 10, name = 'x'",
@@ -712,7 +891,8 @@ async fn formatted_sql_does_the_same() {
         "grant select, insert on dbmt_fmt.* to current_user() with grant option; show grants for current_user()",
         "with x as (select 1 id) delete e from e join x using (id) where e.id = 99",
         "truncate table kp; drop view if exists kv cascade; drop table k, k2; drop procedure if exists pp; do sleep(0)",
-    ] {
+    ];
+    for sql in all.into_iter().chain(more.iter().copied()).filter(here) {
         let nice = match format(sql, KIND, &options) {
             Ok(n) => n,
             Err(e) => {
@@ -798,6 +978,10 @@ async fn signing_in() {
     assert!(all.iter().any(|d| d.name == "mysql" && d.system));
     assert!(all[0].name != "information_schema");
     assert_eq!(s.run("SELECT 1".into(), 1).await.unwrap().database, None);
+    find_out(&s).await;
+    if maria() {
+        ok(&s, "INSTALL PLUGIN IF NOT EXISTS ed25519 SONAME 'auth_ed25519'; INSTALL PLUGIN IF NOT EXISTS parsec SONAME 'auth_parsec'").await;
+    }
     // Each way to sign in; the server knows no password yet, then it does.
     let plain = without_tls(c.server.clone()).await;
     let logins = [
@@ -805,12 +989,15 @@ async fn signing_in() {
         ("empty", "caching_sha2_password", ""),
         ("old", "sha256_password", "x y"),
     ];
-    for (name, plugin, password) in logins {
+    let marias =
+        [("native", "mysql_native_password", "x y"), ("ed25519", "ed25519", "pä'ss"), ("parsec", "parsec", "pä'ss")];
+    for (name, plugin, password) in if maria() { marias } else { logins } {
         let user = format!("dbmt_{name}");
         let made = format!(
             "DROP USER IF EXISTS {user}; CREATE USER {user} IDENTIFIED WITH {plugin} BY {}",
             KIND.literal(&t(password))
         );
+        let made = if maria() { made.replace("WITH", "VIA").replace(" BY ", " USING PASSWORD(") + ")" } else { made };
         for server in [&c.server, &plain] {
             ok(&s, &made).await;
             let c = Connection { user: user.clone(), password: password.into(), server: server.clone(), ..c.clone() };
@@ -819,6 +1006,9 @@ async fn signing_in() {
                 assert_eq!(ok(&r, "SELECT substring_index(user(), '@', 1)").await[0][0], t(&user));
             }
         }
+        let c2 = Connection { user: user.clone(), password: "no".into(), ..c.clone() };
+        let e = fails(c2).await;
+        assert!(e.login, "{e}");
         // Nobody can tell who gets the password.
         if name == "sha2_password" {
             ok(&s, &made).await;

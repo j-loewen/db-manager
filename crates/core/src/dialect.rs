@@ -30,7 +30,7 @@ impl DbKind {
             DbKind::SqlServer => "SQL Server",
             DbKind::Oracle => "Oracle",
             DbKind::Postgres => "PostgreSQL",
-            DbKind::MySql => "MySQL",
+            DbKind::MySql => "MySQL / MariaDB",
         }
     }
 

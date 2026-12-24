@@ -1181,7 +1181,24 @@ fn mysql_role(prev: &str, w: &str, next: &str, verb: Verb) -> Option<Role> {
         ) => true,
         _ => false,
     };
-    word.then_some(Role::Keyword)
+    (word || mariadb_word(prev, w, next)).then_some(Role::Keyword)
+}
+
+/// What only MariaDB knows. In MySQL these words are usual names, so only
+/// together with their neighbours they mean something.
+fn mariadb_word(prev: &str, w: &str, next: &str) -> bool {
+    match (prev, w, next) {
+        // Tables with a history, and periods.
+        ("SYSTEM", "VERSIONING", _) | (_, "WITHOUT", "SYSTEM" | "OVERLAPS") | ("WITHOUT", "OVERLAPS", _) => true,
+        ("FOR" | "BEFORE", "SYSTEM_TIME", _) | ("OF" | "SYSTEM_TIME", "TIMESTAMP", _) => true,
+        (_, "PERIOD", "FOR") | (_, "PORTION", "OF") | ("DELETE", "HISTORY", "FROM") => true,
+        // Sequences
+        (_, "NEXT" | "PREVIOUS", "VALUE") | ("NEXT" | "PREVIOUS", "VALUE", "FOR") => true,
+        ("DROP", "SEQUENCE" | "ROLE" | "PACKAGE", _) => true,
+        (_, "VECTOR", "INDEX" | "KEY") | (_, "WITHIN", "GROUP") | (")", "CYCLE", _) => true,
+        (_, "OFFSET", "#" | "?") | ("ROWS", "EXAMINED", _) => true,
+        _ => false,
+    }
 }
 
 /// Words that Oracle has beside the usual ones. In quotes they would be
