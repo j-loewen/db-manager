@@ -2,6 +2,8 @@
 //! `host:port/service|user|password`; without it these tests do nothing.
 //! Each works on objects with a prefix of its own in the user's schema.
 
+mod import;
+
 use dbm_core::ddl;
 use dbm_core::edits::{Edits, NewRow, Origin, Row, RowKey};
 use dbm_core::export::Format;
@@ -97,6 +99,7 @@ async fn every_type_is_read_edited_and_filtered() {
     let first = |c: &str| all[0].values[col(c)].clone();
     assert_eq!(first("N38"), n("12345678901234567890123456789012345678"));
     assert_eq!(first("N2"), n("-0.5"));
+    assert!(q.table.columns.iter().all(|c| !c.generated));
     assert_eq!((first("BF"), first("BD")), (Value::Real(1.1), Value::Real(1e300)));
     assert_eq!((first("V"), first("NV"), first("CH")), (t("äöü€"), t("日本"), t("ab   ")));
     assert_eq!((first("D"), first("TS")), (t("2024-02-29 00:00:00"), t("2024-01-02 03:04:05.678")));
@@ -591,4 +594,15 @@ async fn signing_in() {
     assert!(e.message.contains("does not answer"), "{e}");
     let e = connect(&Connection { password: String::new(), ..c }).await.err().unwrap();
     assert!(e.login);
+}
+
+#[tokio::test]
+async fn importing() {
+    let Some(s) = session("IM").await else { return };
+    ok(&s, &TYPES.replace("ty_all", "im_all")).await;
+    ok(&s, "UPDATE im_all SET cl = TO_CLOB(RPAD('it''s ü', 3000, 'x')) || RPAD('y', 3000, 'z') WHERE id = 1; COMMIT")
+        .await;
+    import::round_trips(&s, &full("IM_ALL"), "DELETE FROM im_all; COMMIT", &[]).await;
+    ok(&s, "CREATE TABLE im_many (id NUMBER(9) PRIMARY KEY, name VARCHAR2(50) NOT NULL, amount NUMBER(10,2), day DATE, note CLOB)").await;
+    import::many(&s, &full("IM_MANY")).await;
 }

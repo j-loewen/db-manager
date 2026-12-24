@@ -1,5 +1,5 @@
 import { CheckBox, ComboBox, ListView, ScrollView, TextEdit } from "std-widgets.slint";
-import { AppState, DialogState, Icons, Theme } from "globals.slint";
+import { AppState, DialogState, Icons, ImportState, Theme } from "globals.slint";
 import { CodeView, Field, ToolButton } from "controls.slint";
 import { ConnectDialog } from "connect.slint";
 import { Dialog } from "dialog.slint";
@@ -162,6 +162,91 @@ component TableDialog inherits Dialog {
     Preview { height: DialogState.single-column ? 64px : 170px; }
 }
 
+/// Which column of the table gets what from the file.
+component ImportDialog inherits Dialog {
+    has-field: true;
+    dialog-width: 1000px;
+    dialog-height: 660px;
+    enter: false;
+    can-accept: ImportState.missing == "";
+    init => { self.take-focus(); }
+    Text { text: DialogState.text; color: Theme.text-secondary; overflow: elide; }
+    HorizontalLayout {
+        vertical-stretch: 0;
+        padding-left: 8px;
+        padding-right: 20px;
+        spacing: 10px;
+        Label { text: "Column of the table"; width: 200px; }
+        Label { text: "Type"; width: 130px; }
+        Label { text: "Gets"; width: 230px; }
+        Label { text: "Fixed value, or if empty"; width: 180px; }
+        Label { text: "First value"; horizontal-stretch: 1; }
+    }
+    Rectangle {
+        vertical-stretch: 1;
+        border-width: 1px;
+        border-color: Theme.stroke;
+        border-radius: 4px;
+        background: Theme.surface;
+        ListView {
+            x: 1px;
+            y: 3px;
+            width: parent.width - 2px;
+            height: parent.height - 6px;
+            for col[i] in ImportState.columns: Rectangle {
+                height: 38px;
+                background: col.problem != "" ? Theme.danger.with-alpha(0.10) : transparent;
+                HorizontalLayout {
+                    padding-left: 7px;
+                    padding-right: 18px;
+                    padding-top: 3px;
+                    padding-bottom: 3px;
+                    spacing: 10px;
+                    HorizontalLayout {
+                        width: 200px;
+                        spacing: 4px;
+                        Text {
+                            text: col.name;
+                            color: col.problem != "" ? Theme.danger : Theme.text;
+                            font-weight: col.required ? 600 : 400;
+                            vertical-alignment: center;
+                            overflow: elide;
+                            horizontal-stretch: 0;
+                            max-width: self.preferred-width;
+                            min-width: 0;
+                        }
+                        Text { text: col.required ? "*" : ""; color: Theme.danger; vertical-alignment: center; horizontal-stretch: 1; }
+                    }
+                    Text { width: 130px; text: col.type; color: Theme.text-secondary; vertical-alignment: center; overflow: elide; }
+                    ComboBox {
+                        width: 230px;
+                        enabled: !DialogState.busy;
+                        model: col.sources;
+                        current-index <=> col.source;
+                        selected => { ImportState.changed(i); }
+                    }
+                    Field {
+                        width: 180px;
+                        height: 32px;
+                        enabled: !DialogState.busy;
+                        text <=> col.value;
+                        placeholder: col.hint;
+                        edited => { ImportState.changed(i); }
+                        escaped => { DialogState.cancel(); }
+                    }
+                    Text { text: col.sample; color: Theme.text-secondary; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; min-width: 0; }
+                }
+            }
+        }
+    }
+    if ImportState.note != "": Text { text: ImportState.note; color: Theme.text-secondary; wrap: word-wrap; }
+    if ImportState.missing != "" || ImportState.progress != "": Text {
+        text: ImportState.progress != "" ? ImportState.progress : ImportState.missing;
+        color: ImportState.progress != "" ? Theme.text : Theme.danger;
+        wrap: word-wrap;
+    }
+}
+
 component IndexDialog inherits Dialog {
     has-field: true;
     dialog-width: 560px;
@@ -312,6 +397,7 @@ export component Dialogs inherits Rectangle {
     if DialogState.open == "cell": CellDialog { }
     if DialogState.open == "table": TableDialog { }
     if DialogState.open == "index": IndexDialog { }
+    if DialogState.open == "import": ImportDialog { }
     if DialogState.open == "queries": QueriesDialog { }
     if DialogState.open == "connect": ConnectDialog { }
     if DialogState.open == "password": PasswordDialog { }

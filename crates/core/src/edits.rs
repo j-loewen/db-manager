@@ -192,6 +192,23 @@ impl Edits {
     }
 }
 
+/// Adds a row with values for these columns.
+pub fn insert(kind: DbKind, table: &TableInfo, columns: &[usize], row: &[Value], params: &mut Vec<Value>) -> String {
+    let marks: Vec<String> =
+        columns.iter().zip(row).map(|(&c, v)| new_value(kind, &table.columns[c], v, params, false)).collect();
+    format!("{} ({})", insert_into(kind, table, columns), marks.join(", "))
+}
+
+/// `INSERT INTO t (a, b) VALUES`
+pub fn insert_into(kind: DbKind, table: &TableInfo, columns: &[usize]) -> String {
+    let names: Vec<String> = columns.iter().map(|&c| kind.quote(&table.columns[c].name)).collect();
+    // The numbers of the file instead of the server's own.
+    let always = |c: &&usize| table.columns[**c].generated && table.columns[**c].auto;
+    let own =
+        if kind == DbKind::Postgres && columns.iter().any(|c| always(&c)) { "OVERRIDING SYSTEM VALUE " } else { "" };
+    format!("INSERT INTO {} ({}) {own}VALUES", table_name(kind, table), names.join(", "))
+}
+
 /// Reads one value of a row as a whole.
 pub fn cell(kind: DbKind, table: &TableInfo, row: &Row, col: usize) -> Statement {
     let mut params = Vec::new();

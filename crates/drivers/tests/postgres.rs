@@ -3,6 +3,8 @@
 //! without it these tests do nothing.
 //! Each works in a schema of its own.
 
+mod import;
+
 use dbm_core::ddl;
 use dbm_core::edits::{Edits, NewRow, Origin, Row, RowKey};
 use dbm_core::export::Format;
@@ -680,4 +682,20 @@ async fn many_rows() {
             assert!(ids.insert(r.values[0].to_text().to_string()));
         }
     }
+}
+
+#[tokio::test]
+async fn importing() {
+    let Some(s) = session("t_imp").await else { return };
+    ok(&s, TYPES).await;
+    ok(&s, "INSERT INTO ty (id, f8, f4, nu, tx) VALUES (3, 'NaN', '-Infinity', 'NaN', E'back\\\\slash''\\n'), (4, 0, 0, 0, '')").await;
+    import::round_trips(&s, "t_imp.ty", "DELETE FROM ty", &[]).await;
+    // Own numbers, after which the server's go on.
+    ok(&s, "CREATE TABLE a (id int GENERATED ALWAYS AS IDENTITY PRIMARY KEY, \"No\" serial, t text); INSERT INTO a (t) VALUES ('x'), ('y')").await;
+    import::round_trips(&s, "t_imp.a", "TRUNCATE a RESTART IDENTITY", &[]).await;
+    ok(&s, "INSERT INTO a (t) VALUES ('z')").await;
+    let last = rows(&s, &query(&s, "t_imp.a").await).await.pop().unwrap();
+    assert_eq!(last.values, [Value::Int(3), Value::Int(3), t("z")]);
+    ok(&s, "CREATE TABLE m (id integer PRIMARY KEY, name varchar(50) NOT NULL, amount numeric(10,2), day timestamp, note text)").await;
+    import::many(&s, "t_imp.m").await;
 }

@@ -280,7 +280,8 @@ pub fn table(db: &mut Db, name: &str) -> Result<TableInfo> {
     // The lines of the CREATE TABLE.
     let mut lines = Vec::new();
     for r in &columns {
-        let (is_virtual, auto) = (yes(&r[9]), yes(&r[10]));
+        // XMLTYPE counts as virtual too, but it has nothing it is computed from.
+        let (is_virtual, auto) = (yes(&r[9]) && opt(&r[12]).is_some(), yes(&r[10]));
         let default = opt(&r[12]).map(|d| d.trim().to_string()).filter(|d| !auto && !d.is_empty());
         let mut c = ColumnInfo {
             name: s(&r[0]),

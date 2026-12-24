@@ -1,9 +1,10 @@
 //! SQLite. Each session has a thread of its own that owns the connection.
 
-use crate::{ApplyError, Capabilities, DbError, Outcome, Result, ScriptOutcome, Session};
+use crate::{ApplyError, Capabilities, DbError, InsertError, InsertResult, Outcome, Result, ScriptOutcome, Session};
 use async_trait::async_trait;
-use dbm_core::edits::{Origin, Row};
+use dbm_core::edits::{Origin, Row, insert};
 use dbm_core::export::RowSink;
+use dbm_core::import::NewRows;
 use dbm_core::query::{Statement, TableQuery};
 use dbm_core::schema::{ColumnInfo, ForeignKey, Identity, IndexInfo, ObjectInfo, ObjectKind, TableInfo, TriggerInfo};
 use dbm_core::sql::split::script;
@@ -290,6 +291,34 @@ impl Session for SqliteSession {
             })
             .await;
         outcome.unwrap_or_else(|e| Err(ApplyError { origin: None, conflict: false, message: e.message }))
+    }
+
+    async fn insert(&self, mut rows: NewRows) -> InsertResult {
+        let work = move |db: &mut Connection, _: &AtomicBool| {
+            let mut run = || -> InsertResult {
+                let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(error)?;
+                let mut done = 0;
+                loop {
+                    let batch = rows.batch(1000, crate::BATCH).map_err(|e| InsertError::reading(&rows, e))?;
+                    if batch.is_empty() {
+                        break;
+                    }
+                    for row in &batch {
+                        let mut values = Vec::new();
+                        let sql = insert(DbKind::Sqlite, &rows.table, &rows.columns, row, &mut values);
+                        tx.prepare_cached(&sql)
+                            .and_then(|mut p| p.execute(params(&values)))
+                            .map_err(|e| InsertError::at(done, 1, error(e)))?;
+                        done += 1;
+                    }
+                    rows.wrote(batch.len());
+                }
+                tx.commit().map_err(error)?;
+                Ok(done)
+            };
+            Ok(run())
+        };
+        self.call(work).await?
     }
 
     async fn change_structure(&self, sql: Vec<String>) -> Result<()> {

@@ -2,10 +2,13 @@
 //! without it these tests do nothing. They work in the database
 //! `db_manager_test`, which they create, and touch no other.
 
+mod import;
+
 use dbm_core::ddl;
 use dbm_core::edits::{Edits, NewRow, Origin, Row, RowKey};
 use dbm_core::export::Format;
 use dbm_core::filter::Filter;
+use dbm_core::import::{Import, ImportFile};
 use dbm_core::query::TableQuery;
 use dbm_core::schema::{Identity, ObjectKind};
 use dbm_core::sql::format::{FormatOptions, format};
@@ -528,4 +531,26 @@ async fn views_triggers_and_indexes_can_be_replaced() {
     let e = s.change_structure(sql.clone()).await.unwrap_err();
     assert!(e.offset.is_some_and(|o| sql[0][..o].contains('\n')), "{e:?}");
     assert_eq!(s.table("rp.v").await.unwrap(), now);
+}
+
+#[tokio::test]
+async fn importing() {
+    let Some(s) = session("imp").await else { return };
+    let make = |s: &str| s.replace("ty.[all types]", "imp.[all types]").replace("pk_types", "pk_imp");
+    ok(&s, &make(TYPES)).await;
+    ok(&s, &make(VALUES)).await;
+    ok(&s, "INSERT INTO imp.[all types] (r) VALUES ('')").await;
+    import::round_trips(&s, "imp.[all types]", "DELETE FROM imp.[all types]", &["af", "ac", "ae"]).await;
+    let columns =
+        "(id int PRIMARY KEY, name nvarchar(50) NOT NULL, amount decimal(10,2), day datetime, note nvarchar(max))";
+    ok(&s, &format!("CREATE TABLE imp.m {columns}")).await;
+    import::many(&s, "imp.m").await;
+    // An error in a trigger only tells about where it was.
+    ok(&s, &format!("CREATE TABLE imp.t {columns}")).await;
+    ok(&s, "CREATE TRIGGER imp.tr ON imp.t AFTER INSERT AS IF EXISTS (SELECT 1 FROM inserted WHERE id = 3) THROW 50000, 'no three', 1").await;
+    let q = query(&s, "imp.t").await;
+    let file = ImportFile::read("id,name\n1,a\n2,b\n3,c\n".into(), "csv").unwrap();
+    let e = s.insert(Import::new(s.kind(), q.table.clone(), file).rows()).await.unwrap_err();
+    assert_eq!((e.rows, s.count(&q).await.unwrap()), (Some((1, 3)), 0), "{e:?}");
+    assert!(e.message.contains("no three"));
 }

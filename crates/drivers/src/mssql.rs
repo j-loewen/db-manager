@@ -1,9 +1,12 @@
 //! SQL Server, with Microsoft's own TDS client.
 
-use crate::{ApplyError, Capabilities, DatabaseInfo, DbError, Outcome, Result, ScriptOutcome, Session};
+use crate::{
+    ApplyError, Capabilities, DatabaseInfo, DbError, InsertError, InsertResult, Outcome, Result, ScriptOutcome, Session,
+};
 use async_trait::async_trait;
-use dbm_core::edits::{Origin, Row};
+use dbm_core::edits::{Origin, Row, insert};
 use dbm_core::export::RowSink;
+use dbm_core::import::NewRows;
 use dbm_core::query::{Statement, TableQuery, long_columns};
 use dbm_core::schema::{
     ColumnInfo, ForeignKey, Identity, IndexInfo, ObjectInfo, ObjectKind, TableInfo, TriggerInfo, full_name, split_name,
@@ -301,6 +304,17 @@ async fn read(
     params: &[Value],
     whole: bool,
 ) -> Result<Vec<Vec<Value>>> {
+    read_or(client, cancel, sql, params, whole).await.map_err(error)
+}
+
+/// `read`, with the error as the server sent it.
+async fn read_or(
+    client: &mut TdsClient,
+    cancel: &CancelHandle,
+    sql: &str,
+    params: &[Value],
+    whole: bool,
+) -> std::result::Result<Vec<Vec<Value>>, Error> {
     let options = ExecuteOptions { cancel: Some(cancel), ..Default::default() };
     // Dates are always written year, month, day, whatever the login's
     // language makes of that. It ends with the statement.
@@ -309,21 +323,20 @@ async fn read(
         client.execute(sql, options).await
     } else {
         client.execute_sp_executesql(sql, parameters(params), options).await
-    }
-    .map_err(error)?;
+    }?;
     let mut rows = Vec::new();
     loop {
         match at {
             StatementResult::Rows => {
                 rows.clear();
-                while let Some(row) = client.next_row().await.map_err(error)? {
+                while let Some(row) = client.next_row().await? {
                     rows.push(row.into_iter().map(|v| value(v, whole)).collect());
                 }
             }
             StatementResult::NoRows { .. } => {}
             StatementResult::End => return Ok(rows),
         }
-        at = client.advance().await.map_err(error)?;
+        at = client.advance().await?;
     }
 }
 
@@ -520,6 +533,65 @@ impl Session for MssqlSession {
         self.call(work).await.unwrap_or_else(|e| Err(fail(None, false, e.message)))
     }
 
+    async fn insert(&self, mut rows: NewRows) -> InsertResult {
+        self.check_writable()?;
+        let table = dbm_core::query::table_name(KIND, &rows.table);
+        // Numbers for an IDENTITY column are only taken after this.
+        let own_numbers = rows.columns.iter().any(|&c| rows.table.columns[c].auto);
+        let identity = |on: &str| format!("SET IDENTITY_INSERT {table} {on}");
+        // A statement takes 2100 parameters.
+        let most = (2000 / rows.columns.len().max(1)).clamp(1, 200);
+        let work = async |client: &mut TdsClient, cancel: &CancelHandle| {
+            let result = async {
+                let mut done = 0;
+                if own_numbers {
+                    read(client, cancel, &identity("ON"), &[], true).await?;
+                }
+                read(client, cancel, "SET XACT_ABORT ON; BEGIN TRANSACTION", &[], true).await?;
+                loop {
+                    let batch = rows.batch(most, crate::BATCH).map_err(|e| InsertError::reading(&rows, e))?;
+                    if batch.is_empty() {
+                        break;
+                    }
+                    // One statement for each row and in a line of its own:
+                    // the line of an error tells the row.
+                    let (mut sql, mut values) = ("SET NOCOUNT ON;".to_string(), Vec::new());
+                    for row in &batch {
+                        sql.push('\n');
+                        sql.push_str(&insert(KIND, &rows.table, &rows.columns, row, &mut values));
+                        sql.push(';');
+                    }
+                    if let Err(e) = read_or(client, cancel, &sql, &values, true).await {
+                        let line = own_line(&e).and_then(|l| l.checked_sub(2)).filter(|l| *l < batch.len());
+                        let e = error(e);
+                        return Err(match line {
+                            Some(l) if !table.contains('\n') => InsertError::at(done + l as u64, 1, e),
+                            _ => InsertError::at(done, batch.len(), e),
+                        });
+                    }
+                    done += batch.len() as u64;
+                    rows.wrote(batch.len());
+                }
+                read(client, cancel, "COMMIT TRANSACTION", &[], true).await?;
+                Ok(done)
+            };
+            let result = result.await;
+            let mut end = String::new();
+            if result.is_err() {
+                end.push_str("IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION; ");
+            }
+            if own_numbers {
+                end.push_str(&identity("OFF"));
+            }
+            if !end.is_empty() && read(client, &CancelHandle::new(), &end, &[], true).await.is_err() {
+                // The server takes everything back when it is closed.
+                client.mark_connection_dead();
+            }
+            Ok(result)
+        };
+        self.call(work).await?
+    }
+
     async fn change_structure(&self, sql: Vec<String>) -> Result<()> {
         self.check_writable()?;
         self.call(async |client, cancel| {
@@ -628,6 +700,13 @@ async fn plain(client: &mut TdsClient, cancel: &CancelHandle, sql: String) -> Re
         let offset = place(&e, &sql);
         DbError { offset, ..error(e) }
     })
+}
+
+/// The line of the SQL an error is about, if it is not one of a trigger.
+fn own_line(e: &Error) -> Option<usize> {
+    let Error::SqlServerError { diagnostics } = e else { return None };
+    let first = diagnostics.errors.first().filter(|e| e.proc_name.as_deref().unwrap_or_default().is_empty())?;
+    usize::try_from(first.line_number?).ok()
 }
 
 /// The first code of the line an error is about. Lines inside a procedure

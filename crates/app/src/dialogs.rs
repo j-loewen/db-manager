@@ -12,6 +12,7 @@ pub fn open(a: &mut App, kind: &str, title: &str, text: &str, action: &str) {
     a.dialog = Dialog::default();
     a.dialog_count += 1;
     a.cell = None;
+    a.import = None;
     let ui = a.ui();
     let d = ui.global::<DialogState>();
     d.set_title(title.into());
@@ -32,6 +33,7 @@ pub fn close(a: &mut App) {
     a.dialog = Dialog::default();
     a.dialog_count += 1;
     a.cell = None;
+    a.import = None;
     a.ui().global::<DialogState>().set_open(Default::default());
     tabs::focus(a);
 }

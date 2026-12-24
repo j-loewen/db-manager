@@ -118,12 +118,13 @@ impl<W: Write + Send> RowSink for Json<W> {
             let json = match v {
                 Value::Null => serde_json::Value::Null,
                 Value::Int(i) => (*i).into(),
-                Value::Real(r) => (*r).into(),
+                // JSON has no word for infinity.
+                Value::Real(r) if r.is_finite() => (*r).into(),
                 Value::Decimal(d) if d.len() < 16 && d.parse::<i64>().is_ok_and(|i| i.to_string() == *d) => {
                     d.parse::<i64>().unwrap_or_default().into()
                 }
                 // As text: a JSON number would lose digits in most readers.
-                Value::Blob(b) => hex(b).into(),
+                Value::Blob(b) => format!("0x{}", hex(b)).into(),
                 v => v.to_text().into(),
             };
             let name = serde_json::Value::from(name.as_str());
@@ -224,7 +225,7 @@ mod tests {
         let json: serde_json::Value = serde_json::from_str(&export(Format::Json)).unwrap();
         assert_eq!(json[0]["ü,b"], "x \"y\"\r\nz");
         assert_eq!(json[0]["a_2"], serde_json::Value::Null);
-        assert_eq!(json[1]["a_2"], "FF");
+        assert_eq!(json[1]["a_2"], "0xFF");
         assert_eq!(
             export(Format::Sql),
             "INSERT INTO [t] ([a], [ü,b], [a]) VALUES (1, 'x \"y\"\r\nz', NULL);\nINSERT INTO [t] ([a], [ü,b], [a]) VALUES (2.0, '', X'FF');\n"

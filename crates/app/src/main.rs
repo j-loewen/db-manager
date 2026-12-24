@@ -12,6 +12,7 @@ mod export_ui;
 #[cfg(windows)]
 mod frame;
 mod grid;
+mod import_ui;
 mod menu;
 mod query_ui;
 mod server_ui;
@@ -84,6 +85,7 @@ fn main() -> anyhow::Result<()> {
         nodes: Vec::new(),
         dialog: Default::default(),
         cell: None,
+        import: None,
         closed: Vec::new(),
         notice_timer: Default::default(),
         filter_timer: Default::default(),
@@ -299,16 +301,9 @@ fn wire(ui: &MainWindow) {
     s.on_add_row(|| with(table_ui::add_row));
     s.on_delete_rows(|| with(table_ui::delete_rows));
     s.on_export(|| with(export_ui::current));
-    s.on_structure(|| {
-        with(|a| {
-            if let Some((conn, name)) = a.current().and_then(|t| match &t.page {
-                Page::Table(p) => Some((t.conn.clone(), p.name.clone())),
-                _ => None,
-            }) {
-                structure_ui::open(a, &conn, &name);
-            }
-        })
-    });
+    s.on_import(|| with(import_ui::current));
+
+    ui.global::<ImportState>().on_changed(|i| with(|a| import_ui::changed(a, i)));
 
     let s = ui.global::<EditorState>();
     s.on_resized(|c, l, w, h| with(|a| editor_ui::resized(a, c, l, w, h)));

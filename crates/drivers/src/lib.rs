@@ -12,11 +12,13 @@ mod stop;
 use async_trait::async_trait;
 use dbm_core::edits::{Origin, Row};
 use dbm_core::export::RowSink;
+use dbm_core::import::NewRows;
 use dbm_core::query::{Statement, TableQuery};
 use dbm_core::schema::{ObjectInfo, TableInfo};
 use dbm_core::{Connection, DbKind, Value};
 use std::ops::Range;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -102,6 +104,40 @@ pub struct ApplyError {
     pub message: String,
 }
 
+/// Adding rows failed and none was added.
+#[derive(Clone, Debug, Default)]
+pub struct InsertError {
+    /// The row that failed, counted from 1, or those among which it is.
+    pub rows: Option<(u64, u64)>,
+    pub message: String,
+    pub cancelled: bool,
+    /// The table's engine has no transactions: the rows before stay.
+    pub kept: bool,
+}
+
+impl From<DbError> for InsertError {
+    fn from(e: DbError) -> Self {
+        InsertError { message: e.message, cancelled: e.cancelled, ..Default::default() }
+    }
+}
+
+impl InsertError {
+    /// One of `count` rows after the first `done`.
+    fn at(done: u64, count: usize, e: DbError) -> Self {
+        InsertError { rows: Some((done + 1, done + count as u64)), ..e.into() }
+    }
+
+    /// The file could not be read on, or the user stopped it.
+    fn reading(rows: &NewRows, message: String) -> Self {
+        InsertError { message, cancelled: rows.stop.load(Ordering::Relaxed), ..Default::default() }
+    }
+}
+
+pub type InsertResult = std::result::Result<u64, InsertError>;
+
+/// About as many bytes are sent at once.
+const BATCH: usize = 1 << 20;
+
 #[async_trait]
 pub trait Session: Send + Sync {
     fn kind(&self) -> DbKind;
@@ -125,6 +161,8 @@ pub trait Session: Send + Sync {
 
     /// Runs all statements or none; each must change exactly one row.
     async fn apply(&self, changes: Vec<(Origin, Statement)>) -> std::result::Result<(), ApplyError>;
+    /// Adds all rows or none; the number of rows.
+    async fn insert(&self, rows: NewRows) -> InsertResult;
     /// Runs statements that change the structure, all or none.
     async fn change_structure(&self, sql: Vec<String>) -> Result<()>;
     async fn run(&self, script: String, limit: usize) -> Result<ScriptOutcome>;

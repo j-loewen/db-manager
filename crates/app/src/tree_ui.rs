@@ -511,6 +511,7 @@ pub fn action(a: &mut App, action: &str) {
         }
         ("query", _) => query_ui::open(a, &conn, None, ""),
         ("export", Node::Object(_, o)) => export_ui::table(a, &conn, &o.full_name()),
+        ("import", Node::Object(_, o)) => import_ui::table(a, &conn, &o.full_name()),
         ("rename", Node::Object(_, o)) => structure_ui::rename_table(a, &conn, &o.full_name()),
         ("drop", Node::Object(_, o)) => structure_ui::drop(a, &conn, &o),
         ("new-table", _) => structure_ui::new_table(a, &conn),

@@ -4,10 +4,13 @@ mod describe;
 mod wire;
 
 use crate::stop::Stop;
-use crate::{ApplyError, Capabilities, DatabaseInfo, DbError, Outcome, Result, ScriptOutcome, Session};
+use crate::{
+    ApplyError, Capabilities, DatabaseInfo, DbError, InsertError, InsertResult, Outcome, Result, ScriptOutcome, Session,
+};
 use async_trait::async_trait;
-use dbm_core::edits::{Origin, Row};
+use dbm_core::edits::{Origin, Row, insert_into};
 use dbm_core::export::RowSink;
+use dbm_core::import::NewRows;
 use dbm_core::query::{Statement, TableQuery, long_columns};
 use dbm_core::schema::{ObjectInfo, TableInfo};
 use dbm_core::sql::batch::may_write;
@@ -301,6 +304,72 @@ impl Session for MySqlSession {
             Ok(result.map(|_| ()))
         };
         self.call(work).await.unwrap_or_else(|e| Err(fail(None, false, e.message)))
+    }
+
+    async fn insert(&self, mut rows: NewRows) -> InsertResult {
+        self.check_writable()?;
+        let head = insert_into(KIND, &rows.table, &rows.columns);
+        // Where a failed statement leaves nothing behind, many rows go into
+        // one; if it fails, they go one by one to find the row.
+        let together = rows.table.sql.contains("ENGINE=InnoDB");
+        let work = async |c: &mut Client| {
+            let mode = c.mode.clone();
+            let set = |mode: &str| format!("SET SESSION sql_mode = {}", wire::text(mode));
+            let bytes = crate::BATCH.min(c.max_packet / 4);
+            let mut result: InsertResult = async {
+                let mut done = 0;
+                // Else a value that does not fit would be cut to one that does;
+                // and the number 0 would become the next free one.
+                c.batch(&set(&format!("{mode},STRICT_ALL_TABLES,NO_AUTO_VALUE_ON_ZERO"))).await?;
+                c.batch("START TRANSACTION").await?;
+                loop {
+                    let batch = rows.batch(1000, bytes).map_err(|e| InsertError::reading(&rows, e))?;
+                    if batch.is_empty() {
+                        break;
+                    }
+                    let one = |row: &Vec<Value>| {
+                        format!("({})", row.iter().map(|v| KIND.literal(v)).collect::<Vec<_>>().join(", "))
+                    };
+                    let mut single = !together;
+                    if together {
+                        let sql = format!("{head} {}", batch.iter().map(one).collect::<Vec<_>>().join(", "));
+                        if let Err(e) = c.execute(&sql, &[], Want::ALL, &mut |_| Ok(())).await {
+                            let all = |e| InsertError::at(done, batch.len(), e);
+                            if e.cancelled || c.dead || c.stop.is_set() {
+                                return Err(e.into());
+                            }
+                            // After a deadlock the server has ended it.
+                            if !c.alive().await || !c.in_transaction {
+                                return Err(all(e));
+                            }
+                            single = true;
+                        }
+                    }
+                    if single {
+                        for (n, row) in batch.iter().enumerate() {
+                            c.execute(&format!("{head} {}", one(row)), &[], Want::ALL, &mut |_| Ok(()))
+                                .await
+                                .map_err(|e| InsertError::at(done + n as u64, 1, e))?;
+                        }
+                    }
+                    done += batch.len() as u64;
+                    rows.wrote(batch.len());
+                }
+                c.batch("COMMIT").await?;
+                Ok(done)
+            }
+            .await;
+            if let Err(e) = &mut result {
+                let kept = rollback(c).await;
+                e.kept = !kept.is_empty();
+                e.message.push_str(kept);
+            }
+            if !c.dead && c.batch(&set(&mode)).await.is_err() {
+                c.dead = true;
+            }
+            Ok(result)
+        };
+        self.call(work).await?
     }
 
     /// Every such statement is permanent at once; the server knows no other

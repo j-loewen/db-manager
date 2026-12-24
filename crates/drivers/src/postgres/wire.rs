@@ -126,6 +126,23 @@ fn parameter(v: &Value) -> Option<String> {
 }
 
 /// What a notice says, without where it comes from.
+/// Gives the values to the statement that was sent before.
+fn bind(params: &[Value], out: &mut BytesMut) -> std::io::Result<()> {
+    let write = |v: &Value, out: &mut BytesMut| {
+        Ok(match parameter(v) {
+            Some(text) => {
+                out.put_slice(text.as_bytes());
+                IsNull::No
+            }
+            None => IsNull::Yes,
+        })
+    };
+    frontend::bind("", "", [], params, write, [], out).map_err(|e| match e {
+        frontend::BindError::Conversion(e) => std::io::Error::other(e),
+        frontend::BindError::Serialization(e) => e,
+    })
+}
+
 fn notice(fields: ErrorFields<'_>) -> String {
     let text = server_error(fields, "").error.message;
     text.lines().filter(|l| !l.starts_with("PL/")).collect::<Vec<_>>().join("\n")
@@ -488,19 +505,7 @@ impl Client {
         let max = i32::try_from(limit).ok().filter(|l| *l > 0).map_or(0, |l| l.saturating_add(1));
         let built = (|| -> std::io::Result<()> {
             frontend::parse("", sql, [], out)?;
-            let write = |v: &Value, out: &mut BytesMut| {
-                Ok(match parameter(v) {
-                    Some(text) => {
-                        out.put_slice(text.as_bytes());
-                        IsNull::No
-                    }
-                    None => IsNull::Yes,
-                })
-            };
-            frontend::bind("", "", [], params, write, [], out).map_err(|e| match e {
-                frontend::BindError::Conversion(e) => std::io::Error::other(e),
-                frontend::BindError::Serialization(e) => e,
-            })?;
+            bind(params, out)?;
             frontend::describe(b'P', "", out)?;
             frontend::execute("", max, out)?;
             frontend::sync(out);
@@ -509,6 +514,53 @@ impl Client {
         built.map_err(|e| DbError::new(e.to_string()))?;
         self.send().await?;
         self.answer(sql, limit, whole, each).await
+    }
+
+    /// Runs an INSERT for each of these rows, sent in one go. The error comes
+    /// with the place of the row that failed.
+    pub async fn insert(
+        &mut self,
+        sql: &str,
+        rows: &[Vec<Value>],
+    ) -> std::result::Result<(), (Option<usize>, DbError)> {
+        if self.stop.is_set() {
+            return Err((None, cancelled()));
+        }
+        if self.dead {
+            return Err((None, DbError::new("The connection is closed.")));
+        }
+        let out = &mut self.output;
+        out.clear();
+        frontend::parse("", sql, [], out).map_err(|e| (None, DbError::new(e.to_string())))?;
+        for (n, row) in rows.iter().enumerate() {
+            bind(row, out)
+                .and_then(|()| frontend::execute("", 0, out))
+                .map_err(|e| (Some(n), DbError::new(e.to_string())))?;
+        }
+        frontend::sync(out);
+        self.send().await.map_err(|e| (None, e))?;
+        let mut done = 0;
+        let mut failed = None;
+        loop {
+            match self.receive().await {
+                Ok(Message::CommandComplete(_)) => done += 1,
+                Ok(Message::ErrorResponse(e)) => {
+                    let mut e = server_error(e.fields(), sql);
+                    self.dead |= e.fatal;
+                    let stopped = e.code == "57014" && self.stop.is_set();
+                    if stopped {
+                        e.error = cancelled();
+                    }
+                    failed.get_or_insert(((!stopped).then_some(done), e.error));
+                }
+                Ok(Message::ReadyForQuery(r)) => {
+                    self.status = r.status();
+                    return failed.map_or(Ok(()), Err);
+                }
+                Ok(_) => {}
+                Err(e) => return Err(failed.unwrap_or((None, e))),
+            }
+        }
     }
 
     /// Reads until the server is ready again.

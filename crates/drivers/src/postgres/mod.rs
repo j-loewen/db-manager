@@ -4,10 +4,13 @@ mod describe;
 mod wire;
 
 use crate::stop::Stop;
-use crate::{ApplyError, Capabilities, DatabaseInfo, DbError, Outcome, Result, ScriptOutcome, Session};
+use crate::{
+    ApplyError, Capabilities, DatabaseInfo, DbError, InsertError, InsertResult, Outcome, Result, ScriptOutcome, Session,
+};
 use async_trait::async_trait;
-use dbm_core::edits::{Origin, Row};
+use dbm_core::edits::{Origin, Row, insert_into};
 use dbm_core::export::RowSink;
+use dbm_core::import::NewRows;
 use dbm_core::query::{Statement, TableQuery, long_columns};
 use dbm_core::schema::{ObjectInfo, TableInfo};
 use dbm_core::sql::batch::may_write;
@@ -104,6 +107,42 @@ async fn rollback(c: &mut Client) {
         // The server takes everything back when it is closed.
         c.dead = true;
     }
+}
+
+/// Lets the numbers of a column go on after those that were just written;
+/// the server does not do it by itself.
+async fn count_on(c: &mut Client, table: &TableInfo, columns: &[usize]) -> Result<()> {
+    let name = dbm_core::query::table_name(KIND, table);
+    let counted = |i: &&usize| {
+        let col = &table.columns[**i];
+        col.auto || col.default.as_deref().is_some_and(|d| d.starts_with("nextval("))
+    };
+    for i in columns.iter().filter(counted) {
+        let column = &table.columns[*i].name;
+        let params = [Value::text(&name), Value::text(column)];
+        // Only a convenience: without the right to do it, the rows still count.
+        c.batch("SAVEPOINT dbm_import").await?;
+        let found = c.read("SELECT pg_catalog.pg_get_serial_sequence($1, $2)", &params, true).await;
+        let sequence = found.ok().and_then(|r| r.first().map(|r| describe::s(&r[0]))).filter(|s| !s.is_empty());
+        let moved = match sequence {
+            Some(s) => {
+                let sql = format!(
+                    "SELECT pg_catalog.setval({}::regclass, m) FROM (SELECT max({}) AS m FROM {name}) x, {s} s
+                     WHERE m >= s.last_value AND
+                        (SELECT seqincrement FROM pg_catalog.pg_sequence WHERE seqrelid = {}::regclass) > 0",
+                    wire::text(&s),
+                    KIND.quote(column),
+                    wire::text(&s)
+                );
+                c.read(&sql, &[], true).await.is_ok()
+            }
+            None => false,
+        };
+        if !moved {
+            c.batch("ROLLBACK TO SAVEPOINT dbm_import").await?;
+        }
+    }
+    Ok(())
 }
 
 /// COMMIT of a transaction that failed takes it back and is no error to the
@@ -267,6 +306,41 @@ impl Session for PostgresSession {
             Ok(result)
         };
         self.call(work).await.unwrap_or_else(|e| Err(fail(None, false, e.message)))
+    }
+
+    async fn insert(&self, mut rows: NewRows) -> InsertResult {
+        self.check_writable()?;
+        let marks: Vec<String> = (1..=rows.columns.len()).map(|n| KIND.param(n)).collect();
+        let sql = format!("{} ({})", insert_into(KIND, &rows.table, &rows.columns), marks.join(", "));
+        let work = async |c: &mut Client| {
+            let result = async {
+                let mut done = 0;
+                c.batch("BEGIN").await?;
+                loop {
+                    let batch = rows.batch(500, crate::BATCH).map_err(|e| InsertError::reading(&rows, e))?;
+                    if batch.is_empty() {
+                        break;
+                    }
+                    c.insert(&sql, &batch).await.map_err(|(n, e)| match n {
+                        Some(n) => InsertError::at(done + n as u64, 1, e),
+                        None => e.into(),
+                    })?;
+                    // A trigger may write one for every row.
+                    c.take_notices();
+                    done += batch.len() as u64;
+                    rows.wrote(batch.len());
+                }
+                count_on(c, &rows.table, &rows.columns).await?;
+                commit(c).await?;
+                Ok(done)
+            }
+            .await;
+            if result.is_err() {
+                rollback(c).await;
+            }
+            Ok(result)
+        };
+        self.call(work).await?
     }
 
     async fn change_structure(&self, sql: Vec<String>) -> Result<()> {

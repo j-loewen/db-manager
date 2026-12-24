@@ -10,6 +10,7 @@ export global Icons {
     out property <image> server: @image-url("icons/server.svg");
     out property <image> procedure: @image-url("icons/procedure.svg");
     out property <image> download: @image-url("icons/download.svg");
+    out property <image> upload: @image-url("icons/upload.svg");
     out property <image> edit: @image-url("icons/edit.svg");
     out property <image> filter: @image-url("icons/filter.svg");
     out property <image> folder: @image-url("icons/folder.svg");
@@ -139,7 +140,7 @@ export global TreeState {
     callback clicked(int);
     callback activated(int);
     callback toggled(int);
-    /// definition, edit, open, structure, query, select, export, rename, drop, copy, connect, disconnect, remove, read-only, reload, new-table, new-index
+    /// definition, edit, open, structure, query, select, export, import, rename, drop, copy, connect, disconnect, remove, read-only, reload, new-table, new-index
     callback action(string);
 }
 
@@ -362,8 +363,9 @@ export global TableState {
     callback toggle-filters();
     callback add-row();
     callback delete-rows();
+    in property <bool> can-import;
     callback export();
-    callback structure();
+    callback import();
 }
 
 export struct StructureColumn {
@@ -495,7 +497,7 @@ export global ConnectState {
 }
 
 export global DialogState {
-    /// confirm, prompt, code, cell, table, index, queries, connect, password, keys, about; empty: none.
+    /// confirm, prompt, code, cell, table, index, import, queries, connect, password, keys, about; empty: none.
     in-out property <string> open;
     in-out property <string> title;
     in-out property <string> text;
@@ -543,6 +545,35 @@ export global DialogState {
     callback pick-query(int);
     callback delete-query(int);
     callback clear-history();
+}
+
+/// A column of the table that rows are imported into.
+export struct ImportColumn {
+    name: string,
+    type: string,
+    /// NOT NULL and without a default.
+    required: bool,
+    /// The database's own value, a fixed value, then the columns of the file.
+    sources: [string],
+    source: int,
+    value: string,
+    /// What the empty value field stands for.
+    hint: string,
+    /// What the first row gets.
+    sample: string,
+    /// Why it cannot stay so.
+    problem: string,
+}
+
+export global ImportState {
+    in-out property <[ImportColumn]> columns;
+    /// Columns of the file that are not used, and other things to know.
+    in property <string> note;
+    /// What is still missing.
+    in property <string> missing;
+    /// While rows are written: how many are.
+    in property <string> progress;
+    callback changed(int);
 }
 
 export global SettingsState {

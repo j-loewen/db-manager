@@ -39,6 +39,10 @@ SQL Server, Oracle, PostgreSQL and MySQL.
 - **Structure:** create, rename and drop tables, columns and indexes. The SQL
   is always shown before it runs.
 - **Export** a table (with its filter) or a result to CSV, JSON or SQL.
+- **Import** such a file into the same or another table, also of another type of
+  database. A dialog shows which column gets what: columns with the same name are matched
+  already, the others can be chosen or get a fixed value. Columns that are NOT NULL and
+  have no default must have one of both. All rows are written, or none.
 
 ## Keys
 
@@ -65,6 +69,15 @@ SQL Server, Oracle, PostgreSQL and MySQL.
 - SQLite: foreign keys are enforced for everything the app does. SQLite itself leaves
   them off by default, so a change that other tools allow can fail here.
 - Tables without a usable key, and views, are read-only. The tab says why.
+- Import: in CSV, an empty field is NULL and `""` is an empty text, as the export writes
+  it. Type `''` as the value for an empty text. The first line must name the columns.
+  Files with `;` may have a decimal comma, and dates may be `31.12.2024`. The whole file
+  is held in memory.
+- Import: SQL files may have `INSERT … VALUES` with plain values for one table; other
+  statements in them are not run.
+- Import: when a column that is numbered by the database gets the numbers of the file, the
+  server goes on after them. Only Oracle does not; there, `ALTER TABLE … MODIFY … GENERATED
+  BY DEFAULT AS IDENTITY (START WITH LIMIT VALUE)` does it.
 - The type or constraints of an existing column cannot be changed here.
 - SQL Server: test servers often have a certificate that Windows does not
   know. Turn on "Trust the server's certificate" for those only.
@@ -97,7 +110,7 @@ SQL Server, Oracle, PostgreSQL and MySQL.
 - MySQL: every change of the structure is permanent at once, also inside `BEGIN`. When a
   changed trigger or index cannot be saved, the version before is made again.
 - MySQL: *Save* is one transaction only for tables whose engine has transactions, such as
-  InnoDB. With MyISAM, changes before the failing one stay, and the message says so.
+  InnoDB; the same goes for an import. With MyISAM, changes before the failing one stay, and the message says so.
 - MySQL: a table needs a primary key, or a unique index without NULL, to be edited. Shapes
   (`POINT` and the like) are shown, but cannot be edited.
 - MySQL: `BEGIN … END` is understood without `DELIMITER`; scripts that have it work too.

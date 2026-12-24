@@ -137,6 +137,7 @@ export component Sidebar inherits Rectangle {
             if menu.rows: MenuItem { title: "Structure"; activated => { TreeState.action("structure"); } }
             if menu.rows: MenuItem { title: "New query with this " + menu.kind; activated => { TreeState.action("select"); } }
             if menu.rows: MenuItem { title: "Export …"; activated => { TreeState.action("export"); } }
+            if menu.kind == "table" && menu.can-write: MenuItem { title: "Import …"; activated => { TreeState.action("import"); } }
             if menu.routine: MenuItem { title: "Open its SQL"; activated => { TreeState.action("definition"); } }
             if menu.kind == "index" || menu.kind == "key" || menu.kind == "trigger": MenuItem { title: "Open"; activated => { TreeState.action("open-part"); } }
             if menu.kind == "index" || menu.kind == "key" || menu.kind == "trigger": MenuItem { title: "Show structure of its table"; activated => { TreeState.action("structure"); } }

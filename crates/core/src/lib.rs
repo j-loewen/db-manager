@@ -8,6 +8,7 @@ pub mod editor;
 pub mod edits;
 pub mod export;
 pub mod filter;
+pub mod import;
 pub mod paths;
 pub mod query;
 pub mod replace;

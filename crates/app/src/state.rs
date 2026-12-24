@@ -101,6 +101,7 @@ pub struct App {
     pub nodes: Vec<tree_ui::Node>,
     pub dialog: Dialog,
     pub cell: Option<dialogs::CellEdit>,
+    pub import: Option<import_ui::Importing>,
     pub closed: Vec<SavedTab>,
     pub notice_timer: slint::Timer,
     pub filter_timer: slint::Timer,

@@ -255,6 +255,7 @@ pub fn show(a: &mut App, id: i32) {
     let read_only = t.grid.as_ref().and_then(Grid::table).and_then(|r| r.read_only.clone());
     state.set_read_only(read_only.unwrap_or_default().into());
     state.set_is_table(!t.is_view);
+    state.set_can_import(t.session.as_ref().is_some_and(|s| !s.capabilities().read_only));
     let rows = t.grid.as_ref().and_then(Grid::table);
     let loading = rows.map_or(t.loading, |r| r.stored() == 0 && r.total.is_none());
     let filtered = t.filters.iter().any(|f| !f.trim().is_empty());

@@ -5,10 +5,13 @@ mod describe;
 mod relay;
 mod values;
 
-use crate::{ApplyError, Capabilities, DbError, Outcome, Result, ScriptOutcome, Session, address};
+use crate::{
+    ApplyError, Capabilities, DbError, InsertError, InsertResult, Outcome, Result, ScriptOutcome, Session, address,
+};
 use async_trait::async_trait;
-use dbm_core::edits::{Origin, Row};
+use dbm_core::edits::{Origin, Row, insert, insert_into};
 use dbm_core::export::{ORACLE_FORMATS, RowSink};
+use dbm_core::import::NewRows;
 use dbm_core::query::{Statement, TableQuery, long_columns};
 use dbm_core::schema::{ObjectInfo, TableInfo};
 use dbm_core::sql::batch::may_write;
@@ -24,7 +27,7 @@ use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::Notify;
-use values::{parameter, value};
+use values::{columns, parameter, value};
 
 const KIND: DbKind = DbKind::Oracle;
 const CONNECT: Duration = Duration::from_secs(10);
@@ -269,6 +272,27 @@ impl Db {
     /// The rows changed.
     fn execute(&mut self, sql: &str, params: &[Value]) -> Result<u64> {
         self.with(sql, params, 1, |mut s, p| Ok(s.execute(p)?.rows_affected()))
+    }
+
+    /// Adds rows in one go. False if they have to go one by one, also to
+    /// find the one that fails.
+    fn insert_batch(&mut self, rows: &NewRows, batch: &[Vec<Value>]) -> Result<bool> {
+        let Some(columns) = columns(batch, rows.columns.len()) else { return Ok(false) };
+        let marks: Vec<String> = (1..=columns.len()).map(|n| KIND.param(n)).collect();
+        let sql = format!("{} ({})", insert_into(KIND, &rows.table, &rows.columns), marks.join(", "));
+        // The rows before a failing one would stay.
+        self.execute("SAVEPOINT dbm_import", &[])?;
+        let result = self.with(&sql, &[], 1, |mut s, _| {
+            let rows: Vec<Vec<&dyn oracledb::ToDbValue>> =
+                (0..batch.len()).map(|r| columns.iter().map(|c| &*c[r]).collect()).collect();
+            let rows: Vec<&[&dyn oracledb::ToDbValue]> = rows.iter().map(Vec::as_slice).collect();
+            s.execute_batch(oracledb::BindParameters::Slice(&rows)).map(|_| ())
+        });
+        match result {
+            Ok(()) => Ok(true),
+            Err(e) if e.cancelled || self.conn.is_none() || self.control.cancelled() => Err(e),
+            Err(_) => self.execute("ROLLBACK TO SAVEPOINT dbm_import", &[]).map(|_| false),
+        }
     }
 
     /// Reads all rows of a query.
@@ -676,6 +700,45 @@ impl Session for OracleSession {
             Ok(result)
         };
         self.call(work).await.unwrap_or_else(|e| Err(fail(None, false, e.message)))
+    }
+
+    async fn insert(&self, mut rows: NewRows) -> InsertResult {
+        self.check_writable()?;
+        // These types are written with a function around the value, which
+        // takes no NULL.
+        let special = |c: &usize| matches!(&*rows.table.columns[*c].base_type(), "xmltype" | "boolean");
+        let together = !rows.columns.iter().any(special);
+        let work = move |db: &mut Db| {
+            let mut all = || -> InsertResult {
+                let mut done = 0;
+                loop {
+                    let batch = rows.batch(1000, crate::BATCH).map_err(|e| InsertError::reading(&rows, e))?;
+                    if batch.is_empty() {
+                        break;
+                    }
+                    if !(together && db.insert_batch(&rows, &batch)?) {
+                        for (n, row) in batch.iter().enumerate() {
+                            if db.control.cancelled() {
+                                return Err(cancelled().into());
+                            }
+                            let mut values = Vec::new();
+                            let sql = insert(KIND, &rows.table, &rows.columns, row, &mut values);
+                            db.execute(&sql, &values).map_err(|e| InsertError::at(done + n as u64, 1, e))?;
+                        }
+                    }
+                    done += batch.len() as u64;
+                    rows.wrote(batch.len());
+                }
+                db.execute("COMMIT", &[])?;
+                Ok(done)
+            };
+            let result = all();
+            if result.is_err() {
+                db.rollback();
+            }
+            Ok(result)
+        };
+        self.call(work).await?
     }
 
     /// Oracle commits each such statement at once; there is no taking back.

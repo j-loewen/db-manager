@@ -131,3 +131,31 @@ pub fn parameter(v: &Value) -> Box<dyn ToDbValue> {
         Value::Blob(b) => Box::new(b.clone()),
     }
 }
+
+/// The values of many rows by column, as every row has to send the same
+/// type; None when they cannot go together.
+pub fn columns(rows: &[Vec<Value>], count: usize) -> Option<Vec<Vec<Box<dyn ToDbValue>>>> {
+    fn all<T: ToDbValue + Default + 'static>(
+        rows: &[Vec<Value>],
+        c: usize,
+        f: impl Fn(&Value) -> Option<T>,
+    ) -> Vec<Box<dyn ToDbValue>> {
+        rows.iter().map(|r| Box::new(f(&r[c])) as Box<dyn ToDbValue>).collect()
+    }
+    let one = |c: usize| {
+        let is = |f: fn(&Value) -> bool| rows.iter().all(|r| r[c].is_null() || f(&r[c]));
+        Some(if is(|v| matches!(v, Value::Int(_))) {
+            all(rows, c, |v| if let Value::Int(i) = v { Some(*i) } else { None })
+        } else if is(|v| matches!(v, Value::Real(_))) {
+            all(rows, c, |v| if let Value::Real(r) = v { Some(*r) } else { None })
+        } else if is(|v| matches!(v, Value::Blob(b) if b.len() <= 2000)) {
+            all(rows, c, |v| if let Value::Blob(b) = v { Some(b.clone()) } else { None })
+        // Longer text goes to the server in another way.
+        } else if rows.iter().all(|r| !r[c].is_blob() && r[c].to_text().len() <= 4000) {
+            all(rows, c, |v| if v.is_null() { None } else { Some(v.to_text().into_owned()) })
+        } else {
+            return None;
+        })
+    };
+    (0..count).map(one).collect()
+}

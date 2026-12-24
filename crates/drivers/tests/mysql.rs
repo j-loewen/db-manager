@@ -3,10 +3,13 @@
 //! it these tests do nothing. The login must be allowed to create databases:
 //! each test has its own, and drops it at the end.
 
+mod import;
+
 use dbm_core::ddl;
 use dbm_core::edits::{Edits, NewRow, Origin, Row, RowKey};
 use dbm_core::export::Format;
 use dbm_core::filter::Filter;
+use dbm_core::import::{Import, ImportFile};
 use dbm_core::query::TableQuery;
 use dbm_core::replace::{replace, trigger_events};
 use dbm_core::schema::{Identity, ObjectKind};
@@ -850,4 +853,28 @@ async fn many_rows() {
         }
     }
     end(&s, "dbmt_many").await;
+}
+
+#[tokio::test]
+async fn importing() {
+    let Some(s) = session("dbmt_imp").await else { return };
+    ok(&s, TYPES).await;
+    ok(
+        &s,
+        "ALTER TABLE ty DROP COLUMN po; INSERT INTO ty (id, tx, bl) VALUES (3, 'back\\\\slash''\\n\\r\\t\\0ü', X''), (4, '', NULL)",
+    )
+    .await;
+    import::round_trips(&s, "ty", "DELETE FROM ty", &[]).await;
+    ok(&s, "CREATE TABLE a (id int AUTO_INCREMENT PRIMARY KEY, t text); INSERT INTO a (t) VALUES ('x'), ('y'); UPDATE a SET id = 0 WHERE id = 1").await;
+    import::round_trips(&s, "a", "DELETE FROM a", &[]).await;
+    let columns = "(id integer PRIMARY KEY, name varchar(50) NOT NULL, amount decimal(10,2), day datetime, note text)";
+    ok(&s, &format!("CREATE TABLE m {columns}; CREATE TABLE old {columns} ENGINE=MyISAM")).await;
+    import::many(&s, "m").await;
+    // Without transactions the rows before stay, and that is said.
+    let q = query(&s, "old").await;
+    let file = ImportFile::read("id,name\n1,a\n2,b\n1,c\n".into(), "csv").unwrap();
+    let e = s.insert(Import::new(KIND, q.table.clone(), file).rows()).await.unwrap_err();
+    assert_eq!((e.rows, s.count(&q).await.unwrap()), (Some((3, 3)), 2));
+    assert!(e.kept && e.message.contains("no transactions"), "{e:?}");
+    end(&s, "dbmt_imp").await;
 }

@@ -58,7 +58,7 @@ pub struct Client {
     /// The number of the next packet of a conversation.
     number: u8,
     /// The most bytes the server takes at once.
-    max_packet: usize,
+    pub max_packet: usize,
     /// The server's rules, as they are set for this connection.
     pub mode: String,
     pub maria: bool,
