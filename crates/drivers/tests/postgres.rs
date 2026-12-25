@@ -537,12 +537,29 @@ async fn stopping() {
     assert_eq!(ok(&s, "SELECT 1").await[0][0], Value::Int(1));
 }
 
+/// The SQL as a server of this version knows it; `None` when it does not at all.
+fn own(sql: &str, version: i64) -> Option<String> {
+    let since = [("with ties", 13), ("begin atomic", 14), ("merge into", 15)];
+    if since.iter().any(|(part, first)| version < *first && sql.contains(part)) {
+        return None;
+    }
+    let mut sql = sql.to_string();
+    for (part, first) in [(", j['l'][0]", 14), (" nulls not distinct", 15)] {
+        if version < first {
+            sql = sql.replace(part, "");
+        }
+    }
+    Some(sql)
+}
+
 #[tokio::test]
 async fn formatted_sql_does_the_same() {
     let Some(s) = session("t_fmt").await else { return };
     ok(&s, "CREATE TABLE e (id integer, boss integer, name text, pay integer, hired date, \"Tag\" text[], j jsonb)")
         .await;
     ok(&s, "INSERT INTO e SELECT g, NULLIF(g / 2, 0), 'n' || g, g * 10, DATE '2024-01-01' + g, ARRAY['a', 'b' || g], jsonb_build_object('k', g, 'l', jsonb_build_array(g, 2)) FROM generate_series(1, 8) g").await;
+    let version = ok(&s, "SELECT current_setting('server_version_num')::int / 10000").await;
+    let version: i64 = version[0][0].to_text().parse().unwrap();
     let all = [
         "select e.name, current_date - current_date, user = current_user, \"Tag\"[1], \"Tag\"[1:2], e.\"Tag\" from e where e.id < 5 order by id",
         "select j->'k', j ->> 'k', j #>> '{l,0}', j @> '{\"k\":1}', j ? 'k', j - 'k', j['l'][0] from e order by id",
@@ -577,7 +594,8 @@ async fn formatted_sql_does_the_same() {
     ];
     let options = FormatOptions::default();
     let mut wrong = Vec::new();
-    for sql in all {
+    for sql in all.iter().filter_map(|sql| own(sql, version)) {
+        let sql = sql.as_str();
         let before = ok(&s, sql).await;
         let nice = format(sql, KIND, &options).unwrap_or_else(|e| panic!("{sql}\n{e}"));
         for text in [nice.clone(), minimize(&nice, KIND).unwrap(), minimize(sql, KIND).unwrap()] {
@@ -592,7 +610,7 @@ async fn formatted_sql_does_the_same() {
             wrong.push(format!("{nice}\n=> changes when formatted again"));
         }
     }
-    for sql in [
+    let writes = [
         "merge into e t using (select 1 id, 'm' as name) s on t.id = s.id when matched and t.pay > 0 then update set name = s.name when not matched then insert (id, name) values (s.id, s.name)",
         "insert into e (id, name) values (1, 'z'), (2, default) on conflict do nothing returning id, name as n",
         "update e set (name, pay) = (select 'q', 5), \"Tag\"[1] = 'c' from e b where e.boss = b.id and e.id = 2",
@@ -612,7 +630,9 @@ async fn formatted_sql_does_the_same() {
         "create rule kr as on insert to kv do instead (select 1; select 2)",
         "explain (analyze, costs off) select 1; set local search_path to t_fmt, public; show search_path",
         "truncate k restart identity cascade; drop view kv cascade; drop table k",
-    ] {
+    ];
+    for sql in writes.iter().filter_map(|sql| own(sql, version)) {
+        let sql = sql.as_str();
         let nice = match format(sql, KIND, &options) {
             Ok(n) => n,
             Err(e) => {

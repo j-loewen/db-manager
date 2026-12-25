@@ -70,3 +70,38 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Tests
         run: cargo test --workspace --locked
+
+  # The tests of a server driver do nothing without a server, so each gets one.
+  servers:
+    name: ${{ matrix.image }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { test: postgres, image: 'postgres:12' }
+          - { test: postgres, image: 'postgres:18' }
+          - { test: mysql, image: 'mysql:8.4' }
+          - { test: mysql, image: 'mariadb:12.3' }
+          - { test: mssql, image: 'mcr.microsoft.com/mssql/server:2022-latest' }
+          - { test: oracle, image: 'gvenzl/oracle-free:23-slim-faststart' }
+    env:
+      TEST: ${{ matrix.test }}
+      IMAGE: ${{ matrix.image }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: servers
+      - name: Build the tests
+        run: cargo test -p dbm-drivers --test "$TEST" --locked --no-run
+      - name: Start the server
+        run: |
+          variable=$(bash crates/drivers/tests/server.sh "$IMAGE")
+          # Under another name the tests would do nothing, and pass.
+          grep -q "\"${variable%%=*}\"" "crates/drivers/tests/$TEST.rs"
+          echo "$variable" >> "$GITHUB_ENV"
+      - name: Tests
+        run: cargo test -p dbm-drivers --test "$TEST" --locked

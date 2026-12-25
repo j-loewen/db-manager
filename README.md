@@ -194,6 +194,17 @@ The same tests run against MariaDB, when the variable names such a server.
 
 In the last two a further part, `|trust`, accepts any certificate.
 
+With Docker or Podman, a script starts such a server and prints the variable for it. CI does
+the same for every server in `.github/workflows/ci.yml`:
+
+```
+export "$(crates/drivers/tests/server.sh postgres:18)"
+cargo test -p dbm-drivers --test postgres
+```
+
+The others are `mysql:8.4`, `mariadb:12.3`, `mcr.microsoft.com/mssql/server:2022-latest` and
+`gvenzl/oracle-free:23-slim-faststart`; Podman may want `docker.io/library/` or `docker.io/` before a name.
+
 | Crate | |
 |---|---|
 | `crates/core` | Values, edits, SQL tools, export, settings. No UI, no database. |
