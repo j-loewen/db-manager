@@ -34,7 +34,7 @@ SQL Server, Oracle, PostgreSQL, MySQL and MariaDB.
   procedures, functions and packages of all schemas that the login may see.
 - **PostgreSQL:** 12 or later. The tree lists all databases of the server, or only
   one if you name it, with tables, views, procedures and functions of all schemas.
-- **MySQL and MariaDB:** MySQL 5.7 or later, tested with 8.4; MariaDB tested with 12.3. The
+- **MySQL and MariaDB:** MySQL 8.0 or later, tested with 8.4; MariaDB tested with 12.3. The
   tree lists all databases of the server, or only one if you name it.
 - **Indexes and triggers** are listed below their table in the tree.
   Each opens on a page of its own.
