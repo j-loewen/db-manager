@@ -207,6 +207,16 @@ pub struct ForeignKey {
     pub on_delete: String,
 }
 
+/// A condition that every row must meet.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Check {
+    /// Empty: it has none, or the database does not tell it.
+    pub name: String,
+    pub condition: String,
+    /// The column it is written at, where it cannot be dropped by its name.
+    pub column: Option<String>,
+}
+
 /// What tells one row from all others.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Identity {
@@ -227,6 +237,7 @@ pub struct TableInfo {
     pub identity: Identity,
     pub indexes: Vec<IndexInfo>,
     pub foreign_keys: Vec<ForeignKey>,
+    pub checks: Vec<Check>,
     pub triggers: Vec<TriggerInfo>,
     /// The CREATE statement.
     pub sql: String,

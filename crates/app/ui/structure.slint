@@ -7,6 +7,7 @@ component Heading inherits HorizontalLayout {
     in property <string> text;
     in property <string> action;
     in property <bool> has-action;
+    in property <image> icon: Icons.plus;
     callback clicked();
     height: 30px;
     spacing: 10px;
@@ -20,7 +21,7 @@ component Heading inherits HorizontalLayout {
     }
     if has-action: ToolButton {
         text: action;
-        icon: Icons.plus;
+        icon: root.icon;
         clicked => { root.clicked(); }
     }
 }
@@ -95,6 +96,15 @@ component TableEditor inherits ScrollView {
             }
         }
         Rectangle { height: 10px; }
+        if StructureState.kind == "table": Heading {
+            text: "Primary key";
+            action: StructureState.primary.length > 0 ? "Change" : "Choose columns";
+            icon: StructureState.primary.length > 0 ? Icons.edit : Icons.plus;
+            has-action: StructureState.editable;
+            clicked => { StructureState.change-primary(); }
+        }
+        if StructureState.kind == "table": Items { items: StructureState.primary; empty: "No primary key"; }
+        if StructureState.kind == "table": Rectangle { height: 10px; }
         if StructureState.kind == "table" || StructureState.indexes.length > 0: Heading {
             text: "Indexes";
             action: "New index";
@@ -118,6 +128,18 @@ component TableEditor inherits ScrollView {
             items: StructureState.keys;
             empty: "No foreign keys";
             drop(i) => { StructureState.drop-key(i); }
+        }
+        if StructureState.kind == "table": Rectangle { height: 10px; }
+        if StructureState.kind == "table": Heading {
+            text: "Checks";
+            action: "New check";
+            has-action: StructureState.editable;
+            clicked => { StructureState.add-check(); }
+        }
+        if StructureState.kind == "table": Items {
+            items: StructureState.checks;
+            empty: "No checks";
+            drop(i) => { StructureState.drop-check(i); }
         }
         if StructureState.triggers.length > 0: Rectangle { height: 10px; }
         if StructureState.triggers.length > 0: Heading { text: "Triggers"; }

@@ -4,7 +4,7 @@ use crate::{
     ApplyError, Capabilities, DbError, EachResult, InsertError, InsertResult, Outcome, Result, ScriptOutcome, Session,
 };
 use async_trait::async_trait;
-use dbm_core::ddl::{KEY_CHECK, PRIMARY};
+use dbm_core::ddl::{KEY_CHECK, PRIMARY, sqlite_checks};
 use dbm_core::edits::{Origin, Row, insert};
 use dbm_core::export::RowSink;
 use dbm_core::import::NewRows;
@@ -640,6 +640,7 @@ fn describe(db: &Connection, name: &str) -> Result<TableInfo> {
         .and_then(|mut s| s.query_map([&name], |r| Ok(TriggerInfo { name: r.get(0)?, sql: r.get(1)?, disabled: false }))?.collect())
         .map_err(error)?;
     Ok(TableInfo {
+        checks: if kind == ObjectKind::Table { sqlite_checks(&name, &sql) } else { Vec::new() },
         kind,
         schema: None,
         name,

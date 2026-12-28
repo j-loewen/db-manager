@@ -174,3 +174,26 @@ async fn foreign_keys() {
     assert!(e.message.contains("mismatch"), "{e}");
     end(s, &path);
 }
+
+#[tokio::test]
+async fn primary_keys_and_checks() {
+    let (s, path) = new("primary").await;
+    ok(&s, "CREATE TABLE \"T t\" (a INTEGER PRIMARY KEY AUTOINCREMENT, b TEXT, c INTEGER, n INT CONSTRAINT x CHECK (n < 100) DEFAULT 4);
+        INSERT INTO \"T t\" (a, b, c) VALUES (1, 'x', 5), (2, 'y', 6); CREATE INDEX i ON \"T t\" (n)").await;
+    alter::primary_keys(&s, "T t", ["a", "b", "c", "n"]).await;
+    alter::checks(&s, "T t", "n").await;
+    assert_eq!(ok(&s, "SELECT a, b, c, n FROM \"T t\"").await, "1|x|5|7\n2|y|6|7");
+
+    // The key that another table points to stays.
+    ok(
+        &s,
+        "CREATE TABLE p (a INT PRIMARY KEY, b INT); INSERT INTO p VALUES (1, 1);
+        CREATE TABLE f (a INT REFERENCES p (a)); INSERT INTO f VALUES (1)",
+    )
+    .await;
+    let t = s.table("p").await.unwrap();
+    let e = s.change_structure(ddl::set_primary_key(s.kind(), &t, &["b".into()]).unwrap()).await.unwrap_err();
+    assert!(e.message.contains("mismatch"), "{e}");
+    assert_eq!(s.table("p").await.unwrap(), t);
+    end(s, &path);
+}

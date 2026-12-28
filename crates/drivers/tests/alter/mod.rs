@@ -1,6 +1,9 @@
-//! Changing columns and foreign keys, for every database.
+//! Changing columns, keys and checks, for every database.
 
-use dbm_core::ddl::{NewColumn, NewKey, add_foreign_key, alter_column, as_new, can_alter, drop_foreign_key, key_rules};
+use dbm_core::ddl::{
+    NewColumn, NewKey, add_check, add_foreign_key, alter_column, as_new, can_alter, drop_check, drop_foreign_key,
+    key_rules, set_primary_key,
+};
 use dbm_core::schema::TableInfo;
 use dbm_drivers::{DbError, Session};
 use std::sync::Arc;
@@ -93,4 +96,68 @@ pub async fn foreign_keys(s: &S, child: &str, parent: &str, [a, b, x, y]: [&str;
     fill(1).await;
     s.table(&before.full_name()).await.unwrap();
     s.change_structure(add()).await.unwrap();
+}
+
+/// Moves, drops and makes the primary key. The table has the columns `a`, `b`
+/// and `c` that can all be a key, `a` is it, and `n` with twice the same value.
+pub async fn primary_keys(s: &S, table: &str, [a, b, c, n]: [&str; 4]) {
+    let kind = s.kind();
+    let key = |t: &TableInfo| {
+        let mut key: Vec<_> = t.columns.iter().filter(|c| c.key > 0).map(|c| (c.key, c.name.clone())).collect();
+        key.sort();
+        key.into_iter().map(|k| k.1).collect::<Vec<_>>()
+    };
+    let set = async |to: &[&str]| {
+        let t = s.table(table).await.unwrap();
+        let to: Vec<String> = to.iter().map(|n| n.to_string()).collect();
+        s.change_structure(set_primary_key(kind, &t, &to).unwrap()).await
+    };
+    let first = s.table(table).await.unwrap();
+    assert_eq!(key(&first), [a]);
+    for to in [&[c, a][..], &[b], &[], &[b, c], &[], &[a]] {
+        set(to).await.unwrap_or_else(|e| panic!("{to:?}: {e}"));
+        assert_eq!(key(&s.table(table).await.unwrap()), to);
+    }
+    // What fails changes nothing.
+    let before = s.table(table).await.unwrap();
+    set(&[n]).await.unwrap_err();
+    assert_eq!(s.table(table).await.unwrap(), before);
+}
+
+/// Adds and drops checks of a table with the number `a`, which is 4 in every row.
+pub async fn checks(s: &S, table: &str, a: &str) {
+    let kind = s.kind();
+    let a = kind.quote(a);
+    let before = s.table(table).await.unwrap();
+    let add = async |name: &str, condition: &str| {
+        let t = s.table(table).await.unwrap();
+        s.change_structure(add_check(kind, &t, name, condition).unwrap()).await
+    };
+    add("my check", &format!("{a} > 0 AND ({a} < 9 OR {a} = 50)")).await.unwrap();
+    add("", &format!("({a} <> 7) -- not seven")).await.unwrap();
+    add("", &format!("{a} > 5")).await.unwrap_err();
+    let t = s.table(table).await.unwrap();
+    assert_eq!(t.checks.len(), before.checks.len() + 2, "{:?}", t.checks);
+    let own = t.checks.iter().find(|c| c.name == "my check").unwrap();
+    assert!(own.condition.contains("50") && own.condition.ends_with(['0', ')']), "{own:?}");
+    let set = async |value: u8| {
+        let sql = format!("UPDATE {} SET {a} = {value}", kind.quote_table(table));
+        s.run(sql, 1).await.unwrap().outcomes[0].error.is_some()
+    };
+    assert!(set(7).await && set(10).await);
+    loop {
+        let t = s.table(table).await.unwrap();
+        let old = |c: &dbm_core::schema::Check| before.checks.contains(c);
+        let Some(n) = t.checks.iter().position(|c| !old(c)) else { break };
+        s.change_structure(drop_check(kind, &t, n).unwrap()).await.unwrap();
+        assert_eq!(s.table(table).await.unwrap().checks.len(), t.checks.len() - 1);
+    }
+    assert!(!set(7).await);
+    // Also those that were there from the start.
+    for left in (0..before.checks.len()).rev() {
+        let t = s.table(table).await.unwrap();
+        s.change_structure(drop_check(kind, &t, 0).unwrap()).await.unwrap_or_else(|e| panic!("{:?}: {e}", t.checks[0]));
+        let now = s.table(table).await.unwrap();
+        assert_eq!((now.checks.len(), &now.columns), (left, &t.columns));
+    }
 }

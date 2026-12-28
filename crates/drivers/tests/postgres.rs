@@ -776,3 +776,12 @@ async fn foreign_keys() {
     .await;
     alter::foreign_keys(&s, "t_keys.C c", "t_keys.p", ["a", "b", "x", "y"]).await;
 }
+
+#[tokio::test]
+async fn primary_keys_and_checks() {
+    let Some(s) = session("t_prim").await else { return };
+    ok(&s, "CREATE TABLE t_prim.\"T t\" (a int, b int, c int NOT NULL, n int CHECK (n < 100) NOT NULL, CONSTRAINT \"my key\" PRIMARY KEY (a));
+        INSERT INTO t_prim.\"T t\" VALUES (1, 1, 1, 4); INSERT INTO t_prim.\"T t\" VALUES (2, 2, 2, 4)").await;
+    alter::primary_keys(&s, "t_prim.T t", ["a", "b", "c", "n"]).await;
+    alter::checks(&s, "t_prim.T t", "n").await;
+}

@@ -366,6 +366,9 @@ fn wire(ui: &MainWindow) {
     s.on_drop_index(|i| with(|a| structure_ui::drop_index(a, i)));
     s.on_drop_trigger(|i| with(|a| structure_ui::drop_trigger(a, i)));
     s.on_add_key(|| with(structure_ui::add_key));
+    s.on_change_primary(|| with(structure_ui::change_primary));
+    s.on_add_check(|| with(structure_ui::add_check));
+    s.on_drop_check(|i| with(|a| structure_ui::drop_check(a, i)));
     s.on_drop_key(|i| with(|a| structure_ui::drop_key(a, i)));
     s.on_copy_sql(|| with(structure_ui::copy_sql));
     s.on_save(|| with(structure_ui::save));

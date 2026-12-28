@@ -5,9 +5,10 @@ use super::KIND;
 use super::wire::{Client, text};
 use crate::{DbError, Result};
 use dbm_core::Value;
+use dbm_core::ddl;
 use dbm_core::schema::{
-    ColumnInfo, ForeignKey, Identity, IndexInfo, Kept, ObjectInfo, ObjectKind, TableInfo, TriggerInfo, full_name,
-    split_name,
+    Check, ColumnInfo, ForeignKey, Identity, IndexInfo, Kept, ObjectInfo, ObjectKind, TableInfo, TriggerInfo,
+    full_name, split_name,
 };
 use dbm_core::sql::token::{TokenKind, tokenize};
 use dbm_core::value::Affinity;
@@ -182,6 +183,7 @@ pub async fn table(c: &mut Client, name: &str) -> Result<TableInfo> {
         identity: Identity::None(String::new()),
         indexes: Vec::new(),
         foreign_keys: Vec::new(),
+        checks: Vec::new(),
         triggers: Vec::new(),
         sql: String::new(),
     };
@@ -398,6 +400,11 @@ async fn constraints(c: &mut Client, oid: &str, t: &mut TableInfo) -> Result<Vec
                 on_update: rule(&r[7]),
                 on_delete: rule(&r[8]),
             }),
+            "c" => {
+                let sql = s(&r[2]);
+                let condition = ddl::bare(sql.trim_start_matches("CHECK "), KIND);
+                t.checks.push(Check { name: s(&r[9]), condition, column: None });
+            }
             _ => {}
         }
         lines.push(format!("CONSTRAINT {} {}", s(&r[1]), s(&r[2])));

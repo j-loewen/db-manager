@@ -230,6 +230,7 @@ pub fn show(a: &mut App, id: i32) {
         identity: dbm_core::schema::Identity::None(String::new()),
         indexes: vec![],
         foreign_keys: vec![],
+        checks: vec![],
         triggers: vec![],
         sql: String::new(),
     };
@@ -297,6 +298,17 @@ pub fn show(a: &mut App, id: i32) {
     state.set_columns(ModelRc::new(VecModel::from(columns)));
     state.set_indexes(ModelRc::new(VecModel::from(indexes)));
     state.set_keys(ModelRc::new(VecModel::from(keys)));
+    let key = ddl::key_columns(info);
+    let primary = if key.is_empty() { Vec::new() } else { vec![key.join(", ")] };
+    let primary = primary.into_iter().map(|name| StructureItem { name: name.into(), ..Default::default() });
+    state.set_primary(ModelRc::new(VecModel::from(primary.collect::<Vec<_>>())));
+    let checks = info.checks.iter().map(|c| StructureItem {
+        name: c.condition.split_whitespace().collect::<Vec<_>>().join(" ").into(),
+        detail: c.name.as_str().into(),
+        can_drop: !read_only,
+        ..Default::default()
+    });
+    state.set_checks(ModelRc::new(VecModel::from(checks.collect::<Vec<_>>())));
     state.set_triggers(ModelRc::new(VecModel::from(triggers)));
     let loaded = !info.name.is_empty();
     let locked = match text_of(info, &t.part, kind) {
@@ -800,6 +812,17 @@ pub fn add_index(a: &mut App) {
     }
 }
 
+/// The checked columns in the order they were checked.
+fn picked(d: &DialogState, order: &mut Vec<String>) {
+    let checked: Vec<String> = d.get_picks().iter().filter(|p| p.checked).map(|p| p.name.into()).collect();
+    order.retain(|c| checked.contains(c));
+    for c in checked {
+        if !order.contains(&c) {
+            order.push(c);
+        }
+    }
+}
+
 pub fn new_index(a: &mut App, conn: &str, table: &str) {
     let Some(s) = a.session(conn) else { return };
     let (conn, name) = (conn.to_string(), table.to_string());
@@ -821,14 +844,8 @@ pub fn new_index(a: &mut App, conn: &str, table: &str) {
         dialogs::structure(a, &conn, move |a| {
             let ui = a.ui();
             let d = ui.global::<DialogState>();
-            let checked: Vec<String> = d.get_picks().iter().filter(|p| p.checked).map(|p| p.name.into()).collect();
             let mut order = order.borrow_mut();
-            order.retain(|c| checked.contains(c));
-            for c in checked {
-                if !order.contains(&c) {
-                    order.push(c);
-                }
-            }
+            picked(&d, &mut order);
             ddl::create_index(kind, &d.get_name(), &t.full_name(), &order, d.get_unique())
         });
     });
@@ -978,22 +995,86 @@ pub fn remove_pair(a: &mut App, i: i32) {
 
 pub fn drop_key(a: &mut App, i: i32) {
     let Some((conn, t)) = current(a) else { return };
-    let Some((i, key)) = usize::try_from(i).ok().and_then(|i| Some((i, t.foreign_keys.get(i)?))) else { return };
+    let Some((i, key)) = usize::try_from(i).ok().and_then(|i| Some((i, t.foreign_keys.get(i)?.clone()))) else {
+        return;
+    };
+    let title = format!("Drop the foreign key on {}?", key.columns.join(", "));
+    let text = format!("The rows stay, but {} is no longer checked against {}.", key.columns.join(", "), key.table);
+    drop_part(a, conn, t, &title, text, |kind, t| ddl::drop_foreign_key(kind, t, i));
+}
+
+// --- Primary key and checks ----------------------------------------------------------
+
+pub fn change_primary(a: &mut App) {
+    let Some((conn, t)) = current(a) else { return };
     if unsaved_rows(a, &conn, &t.full_name()) {
         return a.notice(SAVE_FIRST, true);
     }
     let kind = a.kind(&conn);
-    let sql = match ddl::drop_foreign_key(kind, &t, i) {
-        Ok(sql) => sql,
-        Err(e) => return a.error(e),
-    };
-    let title = format!("Drop the foreign key on {}?", key.columns.join(", "));
-    let mut text = format!("The rows stay, but {} is no longer checked against {}.", key.columns.join(", "), key.table);
+    let key = ddl::key_columns(&t);
+    let mut text = "The values of these columns together tell each row from all others.".to_string();
+    if !key.is_empty() {
+        text.push_str(" Without any column, the key is dropped.");
+    }
     if kind == DbKind::Sqlite {
         text.push_str(" The table is made anew with all its rows.");
     }
+    dialogs::open(a, "primary", &format!("Primary key of {}", t.name), &text, "Change key");
+    let picks = t.columns.iter().map(|c| PickItem { name: c.name.as_str().into(), checked: c.key > 0 });
+    a.ui().global::<DialogState>().set_picks(ModelRc::new(VecModel::from(picks.collect::<Vec<_>>())));
+    let order = std::cell::RefCell::new(key);
+    dialogs::structure_all(a, &conn, Some(t.clone()), move |a| {
+        let mut order = order.borrow_mut();
+        picked(&a.ui().global::<DialogState>(), &mut order);
+        ddl::set_primary_key(kind, &t, &order)
+    });
+}
+
+pub fn add_check(a: &mut App) {
+    let Some((conn, t)) = current(a) else { return };
+    if unsaved_rows(a, &conn, &t.full_name()) {
+        return a.notice(SAVE_FIRST, true);
+    }
+    let kind = a.kind(&conn);
+    let text = if kind == DbKind::Sqlite { "The table is made anew with all its rows." } else { "" };
+    dialogs::open(a, "check", &format!("New check on {}", t.name), text, "Create check");
+    a.ui().global::<DialogState>().set_value(Default::default());
+    dialogs::structure_all(a, &conn, Some(t.clone()), move |a| {
+        let ui = a.ui();
+        let d = ui.global::<DialogState>();
+        ddl::add_check(kind, &t, &d.get_name(), &d.get_value())
+    });
+}
+
+pub fn drop_check(a: &mut App, i: i32) {
+    let Some((conn, t)) = current(a) else { return };
+    let Some((i, check)) = usize::try_from(i).ok().and_then(|i| Some((i, t.checks.get(i)?.clone()))) else { return };
+    let text = format!("New and changed rows no longer have to meet: {}", check.condition);
+    drop_part(a, conn, t, "Drop this check?", text, |kind, t| ddl::drop_check(kind, t, i));
+}
+
+/// Asks before a part of a table is dropped.
+fn drop_part(
+    a: &mut App,
+    conn: String,
+    t: TableInfo,
+    title: &str,
+    mut text: String,
+    sql: impl Fn(DbKind, &TableInfo) -> Result<Vec<String>, String>,
+) {
+    if unsaved_rows(a, &conn, &t.full_name()) {
+        return a.notice(SAVE_FIRST, true);
+    }
+    let kind = a.kind(&conn);
+    let sql = match sql(kind, &t) {
+        Ok(sql) => sql,
+        Err(e) => return a.error(e),
+    };
+    if kind == DbKind::Sqlite {
+        text.push_str("\n\nThe table is made anew with all its rows.");
+    }
     let shown = sql.join(";\n");
-    dialogs::confirm(a, &title, &text, &shown, "Drop", true, move |a| {
+    dialogs::confirm(a, title, &text, &shown, "Drop", true, move |a| {
         tree_ui::change_table(a, &conn, Some(t), sql, |_| {});
     });
 }

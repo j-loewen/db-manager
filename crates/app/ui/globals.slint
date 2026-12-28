@@ -398,6 +398,9 @@ export global StructureState {
     in property <[StructureColumn]> columns;
     in property <[StructureItem]> indexes;
     in property <[StructureItem]> keys;
+    /// The primary key, if there is one.
+    in property <[StructureItem]> primary;
+    in property <[StructureItem]> checks;
     in property <[StructureItem]> triggers;
     /// "table", "view", "index" or "trigger".
     in property <string> kind;
@@ -424,6 +427,9 @@ export global StructureState {
     callback drop-index(int);
     callback drop-trigger(int);
     callback add-key();
+    callback change-primary();
+    callback add-check();
+    callback drop-check(int);
     callback drop-key(int);
     callback copy-sql();
     callback save();
@@ -517,7 +523,7 @@ export global ConnectState {
 }
 
 export global DialogState {
-    /// confirm, prompt, code, cell, table, index, key, import, queries, connect, password, keys, about; empty: none.
+    /// confirm, prompt, code, cell, table, index, key, primary, check, import, queries, connect, password, keys, about; empty: none.
     in-out property <string> open;
     in-out property <string> title;
     in-out property <string> text;
@@ -528,9 +534,9 @@ export global DialogState {
     in-out property <bool> busy;
     in-out property <[CodeLine]> code;
     in-out property <int> code-columns;
-    // prompt, table, index, key
+    // prompt, table, index, key, check
     in-out property <string> name;
-    // cell
+    // cell; check: the condition
     in-out property <string> value;
     in-out property <bool> is-null;
     in-out property <bool> is-blob;

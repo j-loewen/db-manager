@@ -663,3 +663,12 @@ async fn foreign_keys() {
     .await;
     alter::foreign_keys(&s, "fk.C c", "fk.p", ["a", "b", "x", "y"]).await;
 }
+
+#[tokio::test]
+async fn primary_keys_and_checks() {
+    let Some(s) = session("pk").await else { return };
+    ok(&s, "CREATE TABLE pk.[T t] (a int, b int, c int NOT NULL, n int CHECK (n < 100) NOT NULL, CONSTRAINT [my key] PRIMARY KEY NONCLUSTERED (a));
+        INSERT INTO pk.[T t] VALUES (1, 1, 1, 4), (2, 2, 2, 4)").await;
+    alter::primary_keys(&s, "pk.T t", ["a", "b", "c", "n"]).await;
+    alter::checks(&s, "pk.T t", "n").await;
+}

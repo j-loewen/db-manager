@@ -433,6 +433,7 @@ mod tests {
             identity: Identity::None(String::new()),
             indexes: vec![],
             foreign_keys: vec![],
+            checks: vec![],
             triggers: vec![],
             sql: String::new(),
         };

@@ -5,13 +5,14 @@ use crate::{
     ScriptOutcome, Session,
 };
 use async_trait::async_trait;
+use dbm_core::ddl;
 use dbm_core::edits::{Origin, Row, insert};
 use dbm_core::export::RowSink;
 use dbm_core::import::NewRows;
 use dbm_core::query::{Statement, TableQuery, long_columns};
 use dbm_core::schema::{
-    ColumnInfo, ForeignKey, Identity, IndexInfo, Kept, ObjectInfo, ObjectKind, TableInfo, TriggerInfo, full_name,
-    split_name,
+    Check, ColumnInfo, ForeignKey, Identity, IndexInfo, Kept, ObjectInfo, ObjectKind, TableInfo, TriggerInfo,
+    full_name, split_name,
 };
 use dbm_core::sql::batch::{batches, may_write};
 use dbm_core::sql::split::{Verb, statements};
@@ -946,6 +947,7 @@ async fn describe(client: &mut TdsClient, cancel: &CancelHandle, name: &str) -> 
         identity: Identity::None(String::new()),
         indexes: Vec::new(),
         foreign_keys: Vec::new(),
+        checks: Vec::new(),
         triggers: triggers
             .iter()
             .map(|r| TriggerInfo {
@@ -1091,6 +1093,7 @@ async fn describe(client: &mut TdsClient, cancel: &CancelHandle, name: &str) -> 
     }
     for r in &checks {
         lines.push(format!("CONSTRAINT {} CHECK {}", KIND.quote(&s(&r[0])), s(&r[1])));
+        t.checks.push(Check { name: s(&r[0]), condition: ddl::bare(&s(&r[1]), KIND), column: None });
     }
     let has_long_key = |cols: &[usize]| cols.iter().any(|&c| t.columns[c].base_type() == "sql_variant");
     t.identity = match (t.kind, second) {

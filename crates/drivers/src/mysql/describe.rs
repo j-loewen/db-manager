@@ -5,6 +5,7 @@ use super::KIND;
 use super::wire::{Client, text};
 use crate::{DbError, Result};
 use dbm_core::Value;
+use dbm_core::ddl;
 use dbm_core::query::is_shape;
 use dbm_core::schema::{ColumnInfo, ForeignKey, Identity, IndexInfo, ObjectInfo, ObjectKind, TableInfo, TriggerInfo};
 use dbm_core::sql::format::{FormatOptions, format as layout};
@@ -131,6 +132,7 @@ pub async fn table(c: &mut Client, name: &str) -> Result<TableInfo> {
         identity: Identity::None("Views cannot be edited here.".into()),
         indexes: Vec::new(),
         foreign_keys: Vec::new(),
+        checks: Vec::new(),
         triggers: Vec::new(),
         sql: String::new(),
     };
@@ -151,6 +153,7 @@ pub async fn table(c: &mut Client, name: &str) -> Result<TableInfo> {
         }
     };
     foreign_keys(c, &mut t).await?;
+    t.checks = ddl::mysql_checks(&t.sql);
     triggers(c, &mut t).await?;
     Ok(t)
 }

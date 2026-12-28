@@ -381,6 +381,49 @@ component KeyDialog inherits Dialog {
     Preview { height: 110px; }
 }
 
+/// The columns of the primary key.
+component PrimaryDialog inherits Dialog {
+    has-field: true;
+    dialog-width: 620px;
+    dialog-height: 540px;
+    enter: false;
+    init => { self.take-focus(); }
+    Text { text: DialogState.text; color: Theme.text-secondary; wrap: word-wrap; }
+    Label { text: "Columns, in the order you choose them"; }
+    ScrollView {
+        vertical-stretch: 1;
+        VerticalLayout {
+            alignment: start;
+            for pick in DialogState.picks: CheckBox {
+                height: 26px;
+                text: pick.name;
+                checked: pick.checked;
+                toggled => { pick.checked = self.checked; DialogState.edited(); }
+            }
+        }
+    }
+    Preview { height: 130px; }
+}
+
+component CheckDialog inherits Dialog {
+    has-field: true;
+    dialog-width: 620px;
+    dialog-height: 400px;
+    enter: false;
+    if DialogState.text != "": Text { text: DialogState.text; color: Theme.text-secondary; wrap: word-wrap; }
+    Label { text: "Condition that every row must meet"; }
+    Field {
+        text <=> DialogState.value;
+        placeholder: "price >= 0";
+        init => { self.focus(); }
+        edited => { DialogState.edited(); }
+        escaped => { DialogState.cancel(); }
+    }
+    Label { text: "Name of the check"; }
+    Field { text <=> DialogState.name; placeholder: "automatic"; edited => { DialogState.edited(); } escaped => { DialogState.cancel(); } }
+    Preview { vertical-stretch: 1; }
+}
+
 component QueriesDialog inherits Dialog {
     has-field: true;
     dialog-width: 980px;
@@ -508,6 +551,8 @@ export component Dialogs inherits Rectangle {
     if DialogState.open == "table": TableDialog { }
     if DialogState.open == "index": IndexDialog { }
     if DialogState.open == "key": KeyDialog { }
+    if DialogState.open == "primary": PrimaryDialog { }
+    if DialogState.open == "check": CheckDialog { }
     if DialogState.open == "import": ImportDialog { }
     if DialogState.open == "queries": QueriesDialog { }
     if DialogState.open == "connect": ConnectDialog { }

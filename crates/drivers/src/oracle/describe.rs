@@ -4,9 +4,10 @@
 use super::{Db, KIND};
 use crate::{DbError, Result};
 use dbm_core::Value;
+use dbm_core::ddl;
 use dbm_core::schema::{
-    ColumnInfo, ForeignKey, Identity, IndexInfo, Kept, ObjectInfo, ObjectKind, TableInfo, TriggerInfo, full_name,
-    split_name,
+    Check, ColumnInfo, ForeignKey, Identity, IndexInfo, Kept, ObjectInfo, ObjectKind, TableInfo, TriggerInfo,
+    full_name, split_name,
 };
 use dbm_core::sql::token::{Token, TokenKind, tokenize};
 use dbm_core::value::Affinity;
@@ -265,6 +266,7 @@ pub fn table(db: &mut Db, name: &str) -> Result<TableInfo> {
         identity: Identity::None(String::new()),
         indexes: Vec::new(),
         foreign_keys: Vec::new(),
+        checks: Vec::new(),
         triggers: Vec::new(),
         sql: String::new(),
     };
@@ -444,6 +446,7 @@ fn constraints(
                 if null.is_some_and(|n| n == condition.trim()) {
                     continue;
                 }
+                t.checks.push(Check { name: s(&first[0]), condition: ddl::bare(&condition, KIND), column: None });
                 format!("CONSTRAINT {name} CHECK ({}){off}", condition.trim())
             }
         };

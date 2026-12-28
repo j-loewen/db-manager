@@ -1142,3 +1142,16 @@ async fn foreign_keys() {
     .await;
     alter::foreign_keys(&s, "C c", "p", ["a", "b", "x", "y"]).await;
 }
+
+#[tokio::test]
+async fn primary_keys_and_checks() {
+    let Some(s) = session("dbmt_prim").await else { return };
+    ok(
+        &s,
+        "CREATE TABLE `T t` (a int PRIMARY KEY, b int, c int NOT NULL, n int COMMENT 'CHECK (1)' CHECK (n < 100));
+        INSERT INTO `T t` VALUES (1, 1, 1, 4), (2, 2, 2, 4)",
+    )
+    .await;
+    alter::primary_keys(&s, "T t", ["a", "b", "c", "n"]).await;
+    alter::checks(&s, "T t", "n").await;
+}

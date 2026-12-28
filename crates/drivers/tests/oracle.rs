@@ -663,3 +663,12 @@ async fn foreign_keys() {
         CREATE TABLE \"FK_C c\" (id NUMBER PRIMARY KEY, a NUMBER, b NUMBER); INSERT INTO \"FK_C c\" (id) VALUES (7); COMMIT").await;
     alter::foreign_keys(&s, &full("FK_C c"), &full("FK_P"), ["A", "B", "X", "Y"]).await;
 }
+
+#[tokio::test]
+async fn primary_keys_and_checks() {
+    let Some(s) = session("PK").await else { return };
+    ok(&s, "CREATE TABLE \"PK_T t\" (a NUMBER, b NUMBER, c NUMBER NOT NULL, n NUMBER CHECK (n < 100) NOT NULL, CONSTRAINT \"PK it's\" PRIMARY KEY (a));
+        INSERT INTO \"PK_T t\" VALUES (1, 1, 1, 4); INSERT INTO \"PK_T t\" VALUES (2, 2, 2, 4); COMMIT").await;
+    alter::primary_keys(&s, &full("PK_T t"), ["A", "B", "C", "N"]).await;
+    alter::checks(&s, &full("PK_T t"), "N").await;
+}

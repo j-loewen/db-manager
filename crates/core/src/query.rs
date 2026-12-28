@@ -506,6 +506,7 @@ mod tests {
             identity: Identity::Key(vec![0]),
             indexes: vec![],
             foreign_keys: vec![],
+            checks: vec![],
             triggers: vec![],
             sql: String::new(),
         };
@@ -537,6 +538,7 @@ mod tests {
             identity: Identity::Key(vec![0]),
             indexes: vec![],
             foreign_keys: vec![],
+            checks: vec![],
             triggers: vec![],
             sql: String::new(),
         };
@@ -570,6 +572,7 @@ mod tests {
             identity: Identity::RowId("ROWID".into()),
             indexes: vec![],
             foreign_keys: vec![],
+            checks: vec![],
             triggers: vec![],
             sql: String::new(),
         };

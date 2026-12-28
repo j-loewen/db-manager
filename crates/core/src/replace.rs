@@ -315,6 +315,7 @@ mod tests {
             identity: Identity::None(String::new()),
             indexes: vec![index("ix", "nonclustered", "IX"), index("cx", "clustered", "CX")],
             foreign_keys: vec![],
+            checks: vec![],
             triggers: vec![TriggerInfo { name: "tr".into(), sql: "TR".into(), disabled: true }],
             sql: String::new(),
         }

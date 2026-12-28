@@ -1,7 +1,7 @@
 //! SQL for changing the structure of a database.
 
 use crate::dialect::DbKind;
-use crate::schema::{ColumnInfo, IndexInfo, ObjectInfo, ObjectKind, TableInfo, full_name};
+use crate::schema::{Check, ColumnInfo, IndexInfo, ObjectInfo, ObjectKind, TableInfo, full_name};
 use crate::sql::token::{Token, TokenKind, tokenize, unquote};
 use std::ops::Range;
 
@@ -413,8 +413,9 @@ fn sqlite_alter(t: &TableInfo, old: &ColumnInfo, name: &str, change: &Change) ->
     let in_table = gone.iter().any(|i| i.automatic);
     if change.type_name.is_some() || change.null_changed || change.default_changed || in_table {
         let (create, end) = sqlite_create(t, old, change, in_table)?;
-        let retyped = change.type_name.map(|new| (old.name.as_str(), new));
-        sqlite_rebuild(t, create, &end, retyped, &gone, &mut out);
+        let retyped = change.type_name.filter(|_| old.key > 0);
+        let numbered = retyped.map_or(numbers_rows(t), |new| new.eq_ignore_ascii_case("INTEGER") && one_key(t));
+        sqlite_rebuild(t, create, &end, numbered, &gone, &mut out);
     } else {
         out.extend(gone.iter().map(|i| format!("DROP INDEX {}", kind.quote(&i.name))));
         if !gone.is_empty() {
@@ -434,19 +435,29 @@ fn sqlite_alter(t: &TableInfo, old: &ColumnInfo, name: &str, change: &Change) ->
     Ok(out)
 }
 
+fn one_key(t: &TableInfo) -> bool {
+    t.columns.iter().filter(|c| c.key > 0).count() == 1
+}
+
+/// SQLite: an "INTEGER PRIMARY KEY" is the number of the row itself.
+fn numbers_rows(t: &TableInfo) -> bool {
+    one_key(t) && t.columns.iter().any(|c| c.key > 0 && c.type_name.eq_ignore_ascii_case("INTEGER"))
+}
+
 /// The name a SQLite table has while it is made anew.
 fn sqlite_new_name(t: &TableInfo) -> String {
     format!("dbm_new_{}", t.name)
 }
 
 /// Makes a table anew from its changed CREATE TABLE, with all rows, indexes
-/// and triggers. `end`: the words after the closing bracket; `retyped`: a
-/// column with its new type; `gone`: indexes that shall not come back.
+/// and triggers. `end`: the words after the closing bracket; `numbered`:
+/// whether its key is the number of the row; `gone`: indexes that shall not
+/// come back.
 fn sqlite_rebuild(
     t: &TableInfo,
     create: String,
     end: &[String],
-    retyped: Option<(&str, &str)>,
+    numbered: bool,
     gone: &[&IndexInfo],
     out: &mut Vec<String>,
 ) {
@@ -454,22 +465,14 @@ fn sqlite_rebuild(
     let (table, new) = (kind.quote(&t.name), kind.quote(&sqlite_new_name(t)));
     let mut names: Vec<String> = t.columns.iter().filter(|c| !c.generated).map(|c| kind.quote(&c.name)).collect();
     // The hidden number of a row stays as well, where there is one.
-    let keys: Vec<&ColumnInfo> = t.columns.iter().filter(|c| c.key > 0).collect();
-    let numbered = |retyped: Option<(&str, &str)>| {
-        let is = |k: &ColumnInfo| match retyped {
-            Some((name, new)) if name == k.name => new.eq_ignore_ascii_case("INTEGER"),
-            _ => k.type_name.eq_ignore_ascii_case("INTEGER"),
-        };
-        matches!(keys[..], [k] if is(k))
-    };
     let taken = |n: &str| t.columns.iter().any(|c| c.name.eq_ignore_ascii_case(n));
     let hidden = ["rowid", "_rowid_", "oid"].into_iter().find(|n| !taken(n));
-    if let Some(hidden) = hidden.filter(|_| !numbered(retyped) && !end.iter().any(|w| w == "WITHOUT")) {
+    if let Some(hidden) = hidden.filter(|_| !numbered && !end.iter().any(|w| w == "WITHOUT")) {
         names.insert(0, hidden.into());
     }
     let names = names.join(", ");
-    let warning = if numbered(None) && !numbered(retyped) {
-        "-- SQLite numbers new rows only while the type of the key is INTEGER.\n"
+    let warning = if numbers_rows(t) && !numbered {
+        "-- SQLite numbers new rows only while the key is one column of the type INTEGER.\n"
     } else {
         ""
     };
@@ -564,13 +567,11 @@ type SqlEdits = Vec<(Range<usize>, String)>;
 const STRANGE: &str = "The SQL of this table is not understood. Use a query.";
 
 impl<'a> Created<'a> {
-    fn read(t: &'a TableInfo) -> Result<Created<'a>, String> {
-        let sql = t.sql.as_str();
+    fn read(name: &str, sql: &'a str) -> Result<Created<'a>, String> {
         let code: Vec<Token> = tokenize(sql, DbKind::Sqlite).into_iter().filter(Token::is_code).collect();
         let open = code.iter().position(|t| t.kind == TokenKind::Open).ok_or(STRANGE)?;
         let mut c = Created { sql, code, open, close: 0, items: Vec::new() };
-        if open < 3 || !c.is(&c.code[0], "CREATE") || !c.is(&c.code[1], "TABLE") || !c.named(&c.code[open - 1], &t.name)
-        {
+        if open < 3 || !c.is(&c.code[0], "CREATE") || !c.is(&c.code[1], "TABLE") || !c.named(&c.code[open - 1], name) {
             return Err(STRANGE.into());
         }
         let (mut from, mut depth) = (open + 1, 1);
@@ -628,27 +629,20 @@ impl<'a> Created<'a> {
         (out, self.code[self.close..].iter().map(|t| t.text(self.sql).to_uppercase()).collect())
     }
 
-    /// Where each foreign key is written, in this order, and the table it
-    /// points to.
-    fn keys(&self) -> Vec<(Range<usize>, &Token)> {
+    /// Each constraint of a column or the table in the order of the text:
+    /// its place, and where the word stands that says what it is.
+    fn constraints(&self) -> Vec<(Range<usize>, usize)> {
         const STARTS: [&str; 5] = ["CONSTRAINT", "PRIMARY", "UNIQUE", "CHECK", "FOREIGN"];
         let starts = |i: usize| STARTS.iter().any(|w| self.is(&self.code[i], w));
-        let mut out = Vec::new();
+        let mut places = Vec::new();
         for item in &self.items {
             if !starts(item.start) {
-                let column = &self.code[item.clone()];
-                for r in &sqlite_parts(self.sql, column)[1..] {
-                    let at = r.start + if self.is(&column[r.start], "CONSTRAINT") { 2 } else { 0 };
-                    if at + 1 < r.end && self.is(&column[at], "REFERENCES") {
-                        out.push((item.start + r.start..item.start + r.end, &column[at + 1]));
-                    }
-                }
+                let parts = sqlite_parts(self.sql, &self.code[item.clone()]);
+                places.extend(parts[1..].iter().map(|r| item.start + r.start..item.start + r.end));
                 continue;
             }
             // Between the constraints of a table, the commas may be missing.
-            let mut depth = 0;
-            let mut cuts = Vec::new();
-            let mut i = item.start;
+            let (mut depth, mut cuts, mut i) = (0, Vec::new(), item.start);
             while i < item.end {
                 match self.code[i].kind {
                     TokenKind::Open => depth += 1,
@@ -664,15 +658,42 @@ impl<'a> Created<'a> {
                 i += 1;
             }
             cuts.push(item.end);
-            for w in cuts.windows(2) {
-                let at = w[0] + if self.is(&self.code[w[0]], "CONSTRAINT") { 2 } else { 0 };
-                let to = (at..w[1]).find(|i| self.is(&self.code[*i], "REFERENCES"));
-                if let Some(to) = to.filter(|to| self.is(&self.code[at], "FOREIGN") && to + 1 < w[1]) {
-                    out.push((w[0]..w[1], &self.code[to + 1]));
-                }
-            }
+            places.extend(cuts.windows(2).map(|w| w[0]..w[1]));
         }
-        out
+        let what = |r: &Range<usize>| r.start + if self.is(&self.code[r.start], "CONSTRAINT") { 2 } else { 0 };
+        places.into_iter().map(|r| (r.clone(), what(&r))).filter(|(r, at)| *at < r.end).collect()
+    }
+
+    /// Where each foreign key is written, in this order, and the table it
+    /// points to.
+    fn keys(&self) -> Vec<(Range<usize>, &Token)> {
+        let to = |(r, at): (Range<usize>, usize)| {
+            let key = ["FOREIGN", "REFERENCES"].iter().any(|w| self.is(&self.code[at], w));
+            let to = (at..r.end - 1).find(|i| key && self.is(&self.code[*i], "REFERENCES"))?;
+            Some((r, &self.code[to + 1]))
+        };
+        self.constraints().into_iter().filter_map(to).collect()
+    }
+
+    /// Where the checks are written.
+    fn checks(&self) -> Vec<(Range<usize>, usize)> {
+        self.constraints().into_iter().filter(|(_, at)| self.is(&self.code[*at], "CHECK")).collect()
+    }
+
+    /// The change that takes a constraint away: with the comma before it,
+    /// when nothing else stands between the commas.
+    fn remove(&self, place: &Range<usize>) -> (Range<usize>, String) {
+        let range = match self.items.contains(place) {
+            true => self.code[place.start - 1].start..self.code[place.end - 1].end,
+            false => self.without(place),
+        };
+        (range, String::new())
+    }
+
+    /// The change that adds a constraint of the table.
+    fn add(&self, sql: &str) -> (Range<usize>, String) {
+        let at = self.code[self.close - 1].end;
+        (at..at, format!(", {sql}"))
     }
 }
 
@@ -684,7 +705,7 @@ fn sqlite_create(
     change: &Change,
     no_unique: bool,
 ) -> Result<(String, Vec<String>), String> {
-    let created = Created::read(t)?;
+    let created = Created::read(&t.name, &t.sql)?;
     let Created { sql, code, items, .. } = &created;
     let is = |t: &Token, word: &str| created.is(t, word);
     let named = |t: &Token, name: &str| created.named(t, name);
@@ -1004,11 +1025,10 @@ pub fn add_foreign_key(kind: DbKind, t: &TableInfo, key: &NewKey) -> Result<Vec<
     if kind != DbKind::Sqlite {
         return Ok(vec![format!("ALTER TABLE {} ADD {sql}", kind.quote_table(&t.full_name()))]);
     }
-    let created = Created::read(t)?;
-    let at = created.code[created.close - 1].end;
-    let (create, end) = created.write(t, vec![(at..at, format!(", {sql}"))]);
+    let created = Created::read(&t.name, &t.sql)?;
+    let (create, end) = created.write(t, vec![created.add(&sql)]);
     let mut out = Vec::new();
-    sqlite_rebuild(t, create, &end, None, &[], &mut out);
+    sqlite_rebuild(t, create, &end, numbers_rows(t), &[], &mut out);
     Ok(out)
 }
 
@@ -1023,7 +1043,7 @@ pub fn drop_foreign_key(kind: DbKind, t: &TableInfo, n: usize) -> Result<Vec<Str
             kind.quote(&key.name)
         )]);
     }
-    let created = Created::read(t)?;
+    let created = Created::read(&t.name, &t.sql)?;
     // SQLite tells them from the last to the first.
     let mut keys = created.keys();
     keys.reverse();
@@ -1032,18 +1052,247 @@ pub fn drop_foreign_key(kind: DbKind, t: &TableInfo, n: usize) -> Result<Vec<Str
     if !same {
         return Err(STRANGE.into());
     }
-    let place = keys[n].0.clone();
-    // With the comma before it, when nothing else stands between the commas.
-    let whole = created.items.contains(&place);
-    let place = if whole {
-        created.code[place.start - 1].start..created.code[place.end - 1].end
-    } else {
-        created.without(&place)
-    };
-    let (create, end) = created.write(t, vec![(place, String::new())]);
+    let (create, end) = created.write(t, vec![created.remove(&keys[n].0)]);
     let mut out = Vec::new();
-    sqlite_rebuild(t, create, &end, None, &[], &mut out);
+    sqlite_rebuild(t, create, &end, numbers_rows(t), &[], &mut out);
     Ok(out)
+}
+
+/// The index of the primary key.
+fn primary(t: &TableInfo) -> Option<&IndexInfo> {
+    t.indexes.iter().find(|i| i.automatic && i.sql.contains(" PRIMARY KEY"))
+}
+
+/// The names of the columns of the primary key, in its order.
+pub fn key_columns(t: &TableInfo) -> Vec<String> {
+    let mut key: Vec<&ColumnInfo> = t.columns.iter().filter(|c| c.key > 0).collect();
+    key.sort_by_key(|c| c.key);
+    key.into_iter().map(|c| c.name.clone()).collect()
+}
+
+/// Makes these columns the primary key in place of the one there is; none:
+/// the table has no key afterwards.
+pub fn set_primary_key(kind: DbKind, t: &TableInfo, columns: &[String]) -> Result<Vec<String>, String> {
+    let now = key_columns(t);
+    if now == columns {
+        return Err("Nothing is changed yet.".into());
+    }
+    let mut new = Vec::new();
+    for name in columns {
+        new.push(t.columns.iter().find(|c| c.name == *name).ok_or(format!("There is no column named {name}."))?);
+    }
+    let list = columns.iter().map(|c| kind.quote(c)).collect::<Vec<_>>().join(", ");
+    if kind == DbKind::Sqlite {
+        let created = Created::read(&t.name, &t.sql)?;
+        let old = created.constraints().into_iter().find(|(_, at)| created.is(&created.code[*at], "PRIMARY"));
+        if old.is_some() == now.is_empty() {
+            return Err(STRANGE.into());
+        }
+        let mut edits: SqlEdits = old.iter().map(|(place, _)| created.remove(place)).collect();
+        if !new.is_empty() {
+            edits.push(created.add(&format!("PRIMARY KEY ({list})")));
+        }
+        let (create, end) = created.write(t, edits);
+        if new.is_empty() && end.iter().any(|w| w == "WITHOUT") {
+            return Err("A table WITHOUT ROWID must have a primary key.".into());
+        }
+        let numbered = matches!(new[..], [c] if c.type_name.eq_ignore_ascii_case("INTEGER"));
+        let mut out = Vec::new();
+        sqlite_rebuild(t, create, &end, numbered, &[], &mut out);
+        if let ([c], true) = (&new[..], numbered)
+            && !c.not_null
+        {
+            out[0].insert_str(0, "-- Rows where the new key is NULL get a number.\n");
+        }
+        return Ok(out);
+    }
+    let table = kind.quote_table(&t.full_name());
+    let old = primary(t);
+    if old.is_none() && !now.is_empty() {
+        return Err("The primary key of this table is not understood. Use a query.".into());
+    }
+    // The key keeps its name, and in SQL Server its kind.
+    let add = old.and_then(|i| {
+        let tokens = tokenize(&i.sql, kind);
+        let key = tokens.iter().position(|t| t.text(&i.sql).eq_ignore_ascii_case("PRIMARY"))?;
+        let open = tokens[key..].iter().find(|t| t.kind == TokenKind::Open)?;
+        Some(format!("{}({list})", &i.sql[..open.start]))
+    });
+    let add = add.unwrap_or_else(|| format!("ALTER TABLE {table} ADD PRIMARY KEY ({list})"));
+    let drop = old.map(|i| match kind {
+        DbKind::MySql | DbKind::Oracle => format!("ALTER TABLE {table} DROP PRIMARY KEY"),
+        _ => format!("ALTER TABLE {table} DROP CONSTRAINT {}", kind.quote(&i.name)),
+    });
+    let Some(drop) = drop else {
+        let mut out = not_null(kind, t, &new)?;
+        out.push(add);
+        return Ok(out);
+    };
+    if new.is_empty() {
+        return Ok(vec![drop]);
+    }
+    match (kind, old) {
+        // One statement: a numbered column always needs its key.
+        (DbKind::MySql, _) => Ok(vec![format!("{drop}, ADD PRIMARY KEY ({list})")]),
+        // Each change is permanent at once, so the old key must come back when
+        // the new one fails.
+        (DbKind::Oracle, Some(old)) => {
+            let run = |sql: &str| format!("EXECUTE IMMEDIATE '{}';", sql.replace('\'', "''"));
+            Ok(vec![format!(
+                "BEGIN\n\t{}\n\tBEGIN\n\t\t{}\n\tEXCEPTION WHEN OTHERS THEN\n\t\t{}\n\t\tRAISE;\n\tEND;\nEND;",
+                run(&drop),
+                run(&add),
+                run(&old.sql)
+            )])
+        }
+        _ => {
+            let mut out = vec![drop];
+            out.extend(not_null(kind, t, &new)?);
+            out.push(add);
+            Ok(out)
+        }
+    }
+}
+
+/// SQL Server makes a key only of columns that cannot be NULL; the others see
+/// to that themselves.
+fn not_null(kind: DbKind, t: &TableInfo, columns: &[&ColumnInfo]) -> Result<Vec<String>, String> {
+    let mut out = Vec::new();
+    for c in columns.iter().filter(|c| kind == DbKind::SqlServer && !c.not_null) {
+        out.extend(alter_column(kind, t, c, &NewColumn { not_null: true, ..as_new(kind, t, c) })?);
+    }
+    Ok(out)
+}
+
+/// A condition without the brackets around all of it.
+pub fn bare(sql: &str, kind: DbKind) -> String {
+    let mut sql = sql.trim();
+    loop {
+        let code: Vec<Token> = tokenize(sql, kind).into_iter().filter(Token::is_code).collect();
+        let mut depth = 0;
+        let end = code.iter().position(|t| {
+            match t.kind {
+                TokenKind::Open => depth += 1,
+                TokenKind::Close => depth -= 1,
+                _ => {}
+            }
+            depth == 0
+        });
+        let all = code.first().is_some_and(|t| t.kind == TokenKind::Open && t.start == 0)
+            && code.last().is_some_and(|t| t.end == sql.len())
+            && end == Some(code.len() - 1);
+        if !all {
+            return sql.to_string();
+        }
+        sql = sql[1..sql.len() - 1].trim();
+    }
+}
+
+/// The checks in the text of a SQLite table, which tells them nowhere else.
+pub fn sqlite_checks(name: &str, sql: &str) -> Vec<Check> {
+    let Ok(created) = Created::read(name, sql) else { return Vec::new() };
+    let check = |(place, at): (Range<usize>, usize)| {
+        let name = &created.code[place.start + 1];
+        let text = name.text(sql);
+        let quoted = text.starts_with(['[', '"', '`', '\'']);
+        let name = match at > place.start {
+            true if quoted => unquote(text),
+            true => text.to_string(),
+            false => String::new(),
+        };
+        let condition = &sql[created.code[at].end..created.code[place.end - 1].end];
+        Check { name, condition: bare(condition, DbKind::Sqlite), column: None }
+    };
+    created.checks().into_iter().map(check).collect()
+}
+
+/// The checks in MySQL's CREATE TABLE. MariaDB has some at the columns.
+pub fn mysql_checks(sql: &str) -> Vec<Check> {
+    let kind = DbKind::MySql;
+    let mut out = Vec::new();
+    for line in sql.lines().map(|l| l.trim().trim_end_matches(',')) {
+        let (line, own) = match line.strip_prefix("CONSTRAINT ") {
+            Some(rest) => (rest, false),
+            None => (line, true),
+        };
+        let tokens = tokenize(line, kind);
+        let Some(first) = tokens.first().filter(|t| t.start == 0 && line.starts_with('`')) else { continue };
+        let name = unquote(first.text(line));
+        let rest = line[first.end..].trim();
+        let part = if own { mysql_parts(rest).into_iter().find(|p| p.starts_with("CHECK")) } else { Some(rest) };
+        if let Some(condition) = part.and_then(|p| p.strip_prefix("CHECK")) {
+            let condition = bare(condition, kind);
+            out.push(match own {
+                true => Check { name: String::new(), condition, column: Some(name) },
+                false => Check { name, condition, column: None },
+            });
+        }
+    }
+    out
+}
+
+pub fn add_check(kind: DbKind, t: &TableInfo, name: &str, condition: &str) -> Result<Vec<String>, String> {
+    let condition = condition.trim();
+    let tokens = tokenize(condition, kind);
+    if !tokens.iter().any(Token::is_code) {
+        return Err("The condition is missing, for example: price >= 0".into());
+    }
+    let mut depth = 0;
+    for t in &tokens {
+        match t.kind {
+            TokenKind::Open => depth += 1,
+            TokenKind::Close => depth -= 1,
+            _ => {}
+        }
+        if depth < 0 {
+            break;
+        }
+    }
+    if depth != 0 {
+        return Err("The brackets of the condition do not match.".into());
+    }
+    let name = match name.trim() {
+        "" => String::new(),
+        name => format!("CONSTRAINT {} ", new_name(kind, name)),
+    };
+    // A comment to the end of the line must not hide the bracket.
+    let comment = tokens.last().is_some_and(|t| !t.is_code() && !t.text(condition).starts_with("/*"));
+    let sql = format!("{name}CHECK ({condition}{})", if comment { "\n" } else { "" });
+    if kind != DbKind::Sqlite {
+        return Ok(vec![format!("ALTER TABLE {} ADD {sql}", kind.quote_table(&t.full_name()))]);
+    }
+    let created = Created::read(&t.name, &t.sql)?;
+    let (create, end) = created.write(t, vec![created.add(&sql)]);
+    let mut out = Vec::new();
+    sqlite_rebuild(t, create, &end, numbers_rows(t), &[], &mut out);
+    Ok(out)
+}
+
+/// `n`: which of the table's checks.
+pub fn drop_check(kind: DbKind, t: &TableInfo, n: usize) -> Result<Vec<String>, String> {
+    let check = t.checks.get(n).ok_or("There is no such check any more.")?;
+    let table = kind.quote_table(&t.full_name());
+    if kind == DbKind::Sqlite {
+        let created = Created::read(&t.name, &t.sql)?;
+        let checks = created.checks();
+        if checks.len() != t.checks.len() {
+            return Err(STRANGE.into());
+        }
+        let (create, end) = created.write(t, vec![created.remove(&checks[n].0)]);
+        let mut out = Vec::new();
+        sqlite_rebuild(t, create, &end, numbers_rows(t), &[], &mut out);
+        return Ok(out);
+    }
+    if let Some(column) = &check.column {
+        // The column again as it is, without the check.
+        let column = kind.quote(column);
+        let line = t.sql.lines().find_map(|l| l.trim().strip_prefix(&column)?.strip_prefix(' '));
+        let line = line.ok_or("The server's text of this table is not understood. Use a query.")?;
+        let parts = mysql_parts(line.trim_end_matches(','));
+        let rest: Vec<&str> = parts.into_iter().filter(|p| !p.starts_with("CHECK")).collect();
+        return Ok(vec![format!("ALTER TABLE {table} MODIFY COLUMN {column} {}", rest.join(" "))]);
+    }
+    Ok(vec![format!("ALTER TABLE {table} DROP CONSTRAINT {}", kind.quote(&check.name))])
 }
 
 #[cfg(test)]
@@ -1095,6 +1344,7 @@ mod tests {
             columns: vec![other, c.clone()],
             identity: crate::schema::Identity::None(String::new()),
             indexes: vec![],
+            checks: Vec::new(),
             foreign_keys: vec![],
             triggers: vec![],
             sql: sql.into(),
@@ -1319,6 +1569,77 @@ mod tests {
         let t = TableInfo { foreign_keys: vec![ForeignKey { name: "k`".into(), ..to("p") }], ..t };
         assert_eq!(drop_foreign_key(DbKind::MySql, &t, 0).unwrap(), ["ALTER TABLE `t` DROP FOREIGN KEY `k```"]);
         assert_eq!(drop_foreign_key(DbKind::Oracle, &t, 0).unwrap(), ["ALTER TABLE \"t\" DROP CONSTRAINT \"k`\""]);
+    }
+
+    #[test]
+    fn primary_keys() {
+        let column = |n: &str, key| ColumnInfo { name: n.into(), key, ..Default::default() };
+        let key = |sql: &str| IndexInfo { name: "k".into(), automatic: true, sql: sql.into(), ..Default::default() };
+        let base =
+            table(DbKind::Sqlite, &column("a", 1), "CREATE TABLE t (a int CONSTRAINT k PRIMARY KEY DESC, b) STRICT");
+        let t = TableInfo { columns: vec![column("a", 1), column("b", 0)], ..base };
+        let names = |all: &[&str]| all.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        let set = |kind, t: &TableInfo, all: &[&str]| set_primary_key(kind, t, &names(all)).unwrap();
+        assert_eq!(
+            set(DbKind::Sqlite, &t, &["b", "a"])[1],
+            "CREATE TABLE [dbm_new_t] (a int, b, PRIMARY KEY ([b], [a])) STRICT"
+        );
+        assert_eq!(set(DbKind::Sqlite, &t, &[])[1], "CREATE TABLE [dbm_new_t] (a int, b) STRICT");
+        assert!(set_primary_key(DbKind::Sqlite, &t, &names(&["a"])).is_err());
+        let last = TableInfo { sql: "CREATE TABLE t (a int, b, PRIMARY KEY (a))".into(), ..t.clone() };
+        assert_eq!(set(DbKind::Sqlite, &last, &["b"])[1], "CREATE TABLE [dbm_new_t] (a int, b, PRIMARY KEY ([b]))");
+        let fixed = TableInfo { sql: "CREATE TABLE t (a int PRIMARY KEY, b) WITHOUT ROWID".into(), ..t.clone() };
+        assert!(set_primary_key(DbKind::Sqlite, &fixed, &[]).is_err());
+
+        let of = |sql: &str| TableInfo { indexes: vec![key(sql)], ..t.clone() };
+        assert_eq!(
+            set(DbKind::Postgres, &of("ALTER TABLE s.t ADD CONSTRAINT k PRIMARY KEY (a) INCLUDE (b)"), &["b"]),
+            ["ALTER TABLE \"t\" DROP CONSTRAINT \"k\"", "ALTER TABLE s.t ADD CONSTRAINT k PRIMARY KEY (\"b\")"]
+        );
+        assert_eq!(
+            set(DbKind::MySql, &of("ALTER TABLE `t` ADD PRIMARY KEY (`a`)"), &["b"]),
+            ["ALTER TABLE `t` DROP PRIMARY KEY, ADD PRIMARY KEY (`b`)"]
+        );
+        let sql = &set(DbKind::Oracle, &of("ALTER TABLE \"t\" ADD CONSTRAINT \"it's\" PRIMARY KEY (\"a\")"), &["b"])[0];
+        assert!(
+            sql.contains("RAISE;") && sql.contains("'ALTER TABLE \"t\" ADD CONSTRAINT \"it''s\" PRIMARY KEY (\"a\")'")
+        );
+        let none = TableInfo { columns: vec![column("a", 0)], ..t.clone() };
+        assert_eq!(set(DbKind::Postgres, &none, &["a"]), ["ALTER TABLE \"t\" ADD PRIMARY KEY (\"a\")"]);
+    }
+
+    #[test]
+    fn checks() {
+        assert_eq!(bare("((a > 0) AND (b))", DbKind::Sqlite), "(a > 0) AND (b)");
+        assert_eq!(bare("(a) OR (b)", DbKind::Sqlite), "(a) OR (b)");
+        let k = DbKind::Sqlite;
+        let sql = "CREATE TABLE t (a int CONSTRAINT \"c 1\" CHECK (a <> ')') NOT NULL, b, CHECK (a > (b)) CONSTRAINT z CHECK (b))";
+        let t = table(k, &ColumnInfo { name: "a".into(), ..Default::default() }, sql);
+        let t = TableInfo { checks: sqlite_checks("t", sql), ..t };
+        let all: Vec<(&str, &str)> = t.checks.iter().map(|c| (&*c.name, &*c.condition)).collect();
+        assert_eq!(all, [("c 1", "a <> ')'"), ("", "a > (b)"), ("z", "b")]);
+        let new = sql.replace(" t (", " [dbm_new_t] (");
+        for (n, gone) in
+            [" CONSTRAINT \"c 1\" CHECK (a <> ')')", " CHECK (a > (b))", " CONSTRAINT z CHECK (b)"].iter().enumerate()
+        {
+            assert_eq!(drop_check(k, &t, n).unwrap()[1], new.replace(gone, ""));
+        }
+        assert!(add_check(k, &t, "", "a > 1 -- one").unwrap()[1].ends_with(", CHECK (a > 1 -- one\n))"));
+        for wrong in ["", "-- nothing", "(a", "a) OR (b", "1); DROP TABLE t; SELECT (1"] {
+            assert!(add_check(DbKind::Oracle, &t, "", wrong).is_err(), "{wrong}");
+        }
+        assert_eq!(
+            add_check(DbKind::SqlServer, &t, "n", "a > 1").unwrap(),
+            ["ALTER TABLE [t] ADD CONSTRAINT [n] CHECK (a > 1)"]
+        );
+
+        let sql = "CREATE TABLE `t` (\n  `a` int(11) DEFAULT 1 CHECK (`a` > 0),\n  `c` text DEFAULT ' CHECK (1)',\n  KEY `CHECK` (`a`),\n  \
+                   CONSTRAINT `n``1` CHECK ((`a` <> 5)),\n  CONSTRAINT `f` FOREIGN KEY (`a`) REFERENCES `p` (`x`)\n) ENGINE=InnoDB";
+        let t = TableInfo { sql: sql.into(), checks: mysql_checks(sql), ..t };
+        let all: Vec<(&str, &str)> = t.checks.iter().map(|c| (&*c.name, &*c.condition)).collect();
+        assert_eq!(all, [("", "`a` > 0"), ("n`1", "`a` <> 5")]);
+        assert_eq!(drop_check(DbKind::MySql, &t, 0).unwrap(), ["ALTER TABLE `t` MODIFY COLUMN `a` int(11) DEFAULT 1"]);
+        assert_eq!(drop_check(DbKind::MySql, &t, 1).unwrap(), ["ALTER TABLE `t` DROP CONSTRAINT `n``1`"]);
     }
 
     #[test]
