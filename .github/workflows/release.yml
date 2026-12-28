@@ -2,7 +2,7 @@ name: Release
 
 # Pushing a tag such as v0.2.0 builds the packages and publishes them as a
 # GitHub release:
-#   db-manager-<version>-windows-x64.zip
+#   db-manager-<version>-windows-x64.msi, .zip
 #   db-manager-<version>-linux-x64.AppImage, .tar.gz
 #   db-manager_<version>_amd64.deb, db-manager-<version>-1.x86_64.rpm
 #   SHA256SUMS
@@ -63,9 +63,26 @@ jobs:
         run: cargo build --release --locked -p db-manager
       - name: Package
         shell: pwsh
+        run: packaging/windows/package.ps1
+      - name: Install and uninstall the MSI
+        shell: pwsh
         run: |
-          New-Item -ItemType Directory dist | Out-Null
-          Compress-Archive target/release/db-manager.exe, LICENSE, README.md "dist/db-manager-$env:VERSION-windows-x64.zip"
+          $msi = (Resolve-Path "dist/db-manager-$env:VERSION-windows-x64.msi").Path
+          $exe = "$env:ProgramFiles\DB Manager\db-manager.exe"
+          $link = "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\DB Manager.lnk"
+          function Invoke-Msi($action) {
+            $p = Start-Process msiexec -ArgumentList "$action `"$msi`" /qn /l*v `"$env:RUNNER_TEMP\msi.log`"" -Wait -PassThru
+            if ($p.ExitCode -ne 0) {
+              Get-Content "$env:RUNNER_TEMP\msi.log" -Tail 80
+              throw "msiexec $action ended with $($p.ExitCode)"
+            }
+          }
+          Invoke-Msi '/i'
+          if ((Get-FileHash $exe).Hash -ne (Get-FileHash target/release/db-manager.exe).Hash) { throw 'another program was installed' }
+          $target = (New-Object -ComObject WScript.Shell).CreateShortcut($link).TargetPath
+          if (-not (Test-Path $link) -or $target -ne $exe) { throw "the Start menu entry starts '$target'" }
+          Invoke-Msi '/x'
+          if ((Test-Path $exe) -or (Test-Path $link)) { throw 'something was left behind' }
       - uses: actions/upload-artifact@v7
         with:
           name: windows

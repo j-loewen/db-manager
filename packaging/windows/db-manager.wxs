@@ -1,0 +1,43 @@
+<!-- The installer for Windows; package.ps1 builds it. -->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs" xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
+  <!-- The UpgradeCode must never change: by it, a new version finds and replaces the old one. -->
+  <Package Name="DB Manager" Manufacturer="j-loewen" Version="$(Version)"
+           UpgradeCode="522C234E-D655-4CE5-8915-D54AEE5CFA4E" Scope="perMachine" Compressed="yes">
+    <SummaryInformation Description="DB Manager $(Version)" />
+    <!-- A release has the same number as its prereleases, and must replace them too. -->
+    <MajorUpgrade AllowSameVersionUpgrades="yes" DowngradeErrorMessage="A newer version of DB Manager is already installed." />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+
+    <Icon Id="app.ico" SourceFile="crates/app/app-icon.ico" />
+    <Property Id="ARPPRODUCTICON" Value="app.ico" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/j-loewen/db-manager" />
+    <Property Id="ARPHELPLINK" Value="https://github.com/j-loewen/db-manager/issues" />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="DB Manager" />
+    </StandardDirectory>
+
+    <Feature Id="Main">
+      <Component Directory="INSTALLFOLDER">
+        <File Id="Exe" Source="$(Exe)" Name="db-manager.exe" />
+      </Component>
+      <Component Directory="INSTALLFOLDER">
+        <File Source="LICENSE" Name="LICENSE.txt" />
+      </Component>
+      <!-- Windows Installer wants a registry value of the user for a shortcut. -->
+      <Component Directory="ProgramMenuFolder">
+        <Shortcut Id="StartMenu" Name="DB Manager" Description="Browse, query and edit databases"
+                  Target="[INSTALLFOLDER]db-manager.exe" WorkingDirectory="INSTALLFOLDER" />
+        <RegistryValue Root="HKCU" Key="Software\DB Manager" Name="StartMenu" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </Feature>
+
+    <!-- Welcome, folder, install. The page with the license is left out:
+         using the program needs no consent to the AGPL. -->
+    <ui:WixUI Id="WixUI_InstallDir" InstallDirectory="INSTALLFOLDER" />
+    <UI>
+      <Publish Dialog="WelcomeDlg" Control="Next" Event="NewDialog" Value="InstallDirDlg" Order="10" Condition="NOT Installed" />
+      <Publish Dialog="InstallDirDlg" Control="Back" Event="NewDialog" Value="WelcomeDlg" Order="10" />
+    </UI>
+  </Package>
+</Wix>

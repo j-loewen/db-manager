@@ -6,7 +6,14 @@ SQL Server, Oracle, PostgreSQL, MySQL and MariaDB.
 
 ## Install
 
-**Windows:** `db-manager.exe` is the whole program; start it from any folder.
+**Windows** (64-bit):
+
+| File | |
+|---|---|
+| `.msi` | Installs it for all users, with an entry in the Start menu; needs an administrator. A newer one replaces the older |
+| `.zip` | Nothing to install: `db-manager.exe` is the whole program; start it from any folder |
+
+The files are not signed, so Windows may warn when you open them.
 
 **Linux** (64-bit Intel/AMD; Ubuntu 22.04, Debian 12, Fedora 36 or later):
 
@@ -162,6 +169,7 @@ cargo clippy --workspace --all-targets --all-features -- -D warnings
 
 On Linux, building needs a C compiler and `libfontconfig1-dev libxkbcommon-dev libssl-dev`
 (Debian, Ubuntu). `packaging/linux/package.sh` packs the release build into `dist/`.
+On Windows, `packaging/windows/package.ps1` does that (PowerShell 7 and the .NET SDK).
 A tag such as `v0.2.0` builds everything on GitHub and publishes it as a release.
 
 The tests for SQL Server need a server and create the database
