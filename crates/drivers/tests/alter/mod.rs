@@ -2,7 +2,7 @@
 
 use dbm_core::ddl::{
     NewColumn, NewKey, add_check, add_foreign_key, alter_column, as_new, can_alter, drop_check, drop_foreign_key,
-    key_rules, set_primary_key,
+    key_rules, script, set_primary_key,
 };
 use dbm_core::schema::TableInfo;
 use dbm_drivers::{DbError, Session};
@@ -116,6 +116,13 @@ pub async fn primary_keys(s: &S, table: &str, [a, b, c, n]: [&str; 4]) {
     assert_eq!(key(&first), [a]);
     for to in [&[c, a][..], &[b], &[], &[b, c], &[], &[a]] {
         set(to).await.unwrap_or_else(|e| panic!("{to:?}: {e}"));
+        assert_eq!(key(&s.table(table).await.unwrap()), to);
+    }
+    // The script to copy does the same.
+    for to in [vec![c.to_string(), a.to_string()], vec![a.to_string()]] {
+        let sql = script(kind, &set_primary_key(kind, &s.table(table).await.unwrap(), &to).unwrap());
+        let done = s.run(sql.clone(), 10).await.unwrap();
+        assert!(done.outcomes.iter().all(|o| o.error.is_none()) && !done.in_transaction, "{sql}\n{:?}", done.outcomes);
         assert_eq!(key(&s.table(table).await.unwrap()), to);
     }
     // What fails changes nothing.

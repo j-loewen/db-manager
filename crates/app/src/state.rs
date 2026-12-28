@@ -79,6 +79,8 @@ pub struct Dialog {
     pub cancel: Option<Action>,
     /// The SQL for what is entered, or what is missing.
     pub preview: Option<Preview>,
+    /// The database that the preview is for.
+    pub kind: DbKind,
 }
 
 pub struct App {
@@ -171,12 +173,19 @@ impl App {
     }
 
     pub fn copy(&mut self, text: String) {
+        self.try_copy(text);
+    }
+
+    /// Whether it worked.
+    pub fn try_copy(&mut self, text: String) -> bool {
         if self.clipboard.is_none() {
             self.clipboard = clipboard::Clipboard::new(self.ui().window()).ok();
         }
         if let Some(Err(e)) = self.clipboard.as_mut().map(|c| c.set_text(text)) {
             self.error(format!("Copying failed: {e}"));
+            return false;
         }
+        self.clipboard.is_some()
     }
 
     pub fn paste(&mut self) -> Option<String> {

@@ -741,8 +741,10 @@ fn confirm_change(
     done: impl FnOnce(&mut App) + Send + 'static,
 ) {
     let conn = conn.to_string();
-    let run = sql.clone();
-    dialogs::confirm(a, title, text, &sql, "Drop", true, move |a| tree_ui::change(a, &conn, vec![run], done));
+    let (kind, run) = (a.kind(&conn), vec![sql.clone()]);
+    let copied = run.clone();
+    dialogs::confirm(a, title, text, &sql, "Drop", true, move |a| tree_ui::change(a, &conn, run, done));
+    dialogs::copies(a, &copied, kind);
 }
 
 pub fn drop(a: &mut App, conn: &str, o: &ObjectInfo) {
@@ -1073,8 +1075,9 @@ fn drop_part(
     if kind == DbKind::Sqlite {
         text.push_str("\n\nThe table is made anew with all its rows.");
     }
-    let shown = sql.join(";\n");
-    dialogs::confirm(a, title, &text, &shown, "Drop", true, move |a| {
+    let copied = sql.clone();
+    dialogs::confirm(a, title, &text, &sql.join(";\n"), "Drop", true, move |a| {
         tree_ui::change_table(a, &conn, Some(t), sql, |_| {});
     });
+    dialogs::copies(a, &copied, kind);
 }

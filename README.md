@@ -58,7 +58,10 @@ The files are not signed, so Windows may warn when you open them.
   transaction, it shows the buttons *Commit* and *Rollback*.
 - **Format and minimize SQL,** with your own style under Settings → SQL format.
 - **Structure:** create, rename and drop tables, columns and indexes, and change the type,
-  NOT NULL, UNIQUE and default of a column. Set the primary key, and add and drop foreign keys and checks. The SQL is always shown before it runs.
+  NOT NULL, UNIQUE and default of a column. Set the primary key, and add and drop foreign keys and checks. The SQL is always shown before it runs,
+  and can be copied as a script to run it yourself.
+- **Values:** a dialog shows long texts and BLOBs whole. Pictures (JPEG, PNG, GIF, BMP, WebP, TIFF, ICO)
+  and text files in a BLOB have a preview.
 - **Export** a table (with its filter) or a result to CSV, JSON or SQL.
 - **Import** such a file into the same or another table, also of another type of
   database. A dialog shows which column gets what: columns with the same name are matched

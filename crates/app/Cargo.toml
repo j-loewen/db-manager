@@ -19,6 +19,7 @@ tracing-subscriber.workspace = true
 slint = { workspace = true, features = ["raw-window-handle-06", "unstable-winit-030"] }
 rfd.workspace = true
 arboard.workspace = true
+image.workspace = true
 chrono.workspace = true
 png = { version = "0.18", optional = true }
 

@@ -1295,6 +1295,40 @@ pub fn drop_check(kind: DbKind, t: &TableInfo, n: usize) -> Result<Vec<String>, 
     Ok(vec![format!("ALTER TABLE {table} DROP CONSTRAINT {}", kind.quote(&check.name))])
 }
 
+/// Structure changes as a script to run elsewhere, with what the app does
+/// around them.
+pub fn script(kind: DbKind, sql: &[String]) -> String {
+    let ended = |s: &String| {
+        let s = s.trim_end();
+        let comment = tokenize(s, kind).last().is_some_and(|t| !t.is_code() && !t.text(s).starts_with("/*"));
+        match () {
+            // A block of PL/SQL.
+            () if kind == DbKind::Oracle && s.ends_with(';') => format!("{s}\n/\n"),
+            () if s.ends_with(';') && !comment => format!("{s}\n"),
+            () if comment => format!("{s}\n;\n"),
+            () => format!("{s};\n"),
+        }
+    };
+    let all: String = sql.iter().map(ended).collect();
+    match kind {
+        // Dropping a table with the keys on would delete rows that point to it.
+        DbKind::Sqlite if sql.len() > 1 || sql.iter().any(|s| s.starts_with("DROP TABLE")) => {
+            let check = format!("{KEY_CHECK};\n");
+            let hint = "-- If this lists rows, they would point to nothing: run ROLLBACK instead of COMMIT.\n";
+            let all = all.replace(&check, &format!("{hint}{check}"));
+            format!(
+                "-- Stop at the first error and run ROLLBACK, or rows can be lost (sqlite3: use -bail).\n\
+                 PRAGMA foreign_keys = OFF;\nBEGIN IMMEDIATE;\n{all}COMMIT;\nPRAGMA foreign_keys = ON;\n"
+            )
+        }
+        DbKind::SqlServer if sql.len() > 1 => {
+            format!("SET XACT_ABORT ON;\nBEGIN TRANSACTION;\n{all}COMMIT TRANSACTION;\n")
+        }
+        DbKind::Postgres if sql.len() > 1 => format!("BEGIN;\n{all}COMMIT;\n"),
+        _ => all,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1569,6 +1603,18 @@ mod tests {
         let t = TableInfo { foreign_keys: vec![ForeignKey { name: "k`".into(), ..to("p") }], ..t };
         assert_eq!(drop_foreign_key(DbKind::MySql, &t, 0).unwrap(), ["ALTER TABLE `t` DROP FOREIGN KEY `k```"]);
         assert_eq!(drop_foreign_key(DbKind::Oracle, &t, 0).unwrap(), ["ALTER TABLE \"t\" DROP CONSTRAINT \"k`\""]);
+    }
+
+    #[test]
+    fn scripts() {
+        let all = |n: usize| ["A", "B -- b"][..n].iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(script(DbKind::MySql, &all(2)), "A;\nB -- b\n;\n");
+        assert_eq!(script(DbKind::Postgres, &all(1)), "A;\n");
+        assert_eq!(script(DbKind::Postgres, &all(2)), "BEGIN;\nA;\nB -- b\n;\nCOMMIT;\n");
+        assert!(script(DbKind::SqlServer, &all(2)).starts_with("SET XACT_ABORT ON;\nBEGIN TRANSACTION;\nA;"));
+        assert_eq!(script(DbKind::Oracle, &["BEGIN x; END;".into()]), "BEGIN x; END;\n/\n");
+        assert_eq!(script(DbKind::Sqlite, &all(1)), "A;\n");
+        assert!(script(DbKind::Sqlite, &["DROP TABLE [t]".into()]).contains("foreign_keys = OFF;\nBEGIN"));
     }
 
     #[test]

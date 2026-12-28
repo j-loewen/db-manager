@@ -534,6 +534,9 @@ export global DialogState {
     in-out property <bool> busy;
     in-out property <[CodeLine]> code;
     in-out property <int> code-columns;
+    /// What the button at the code copies; empty: no button.
+    in property <string> copy-text;
+    in property <bool> copied;
     // prompt, table, index, key, check
     in-out property <string> name;
     // cell; check: the condition
@@ -541,6 +544,13 @@ export global DialogState {
     in-out property <bool> is-null;
     in-out property <bool> is-blob;
     in-out property <bool> read-only;
+    /// "image", "text" or empty: the value has no preview.
+    in property <string> preview-kind;
+    in property <image> preview-image;
+    in property <string> preview-text;
+    in property <string> preview-info;
+    /// Not the bytes; stays as it was chosen.
+    in-out property <bool> show-preview: true;
     // table; one column without name: "Add column"
     in-out property <[NewColumn]> columns;
     in-out property <bool> single-column;
@@ -577,6 +587,7 @@ export global DialogState {
     callback cancel();
     /// Something was typed that the preview depends on.
     callback edited();
+    callback copy-code();
     callback add-column();
     callback remove-column(int);
     callback key-table-edited();

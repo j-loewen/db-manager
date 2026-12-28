@@ -2,6 +2,7 @@
 
 use crate::state::*;
 use crate::*;
+use dbm_core::ddl;
 use dbm_core::schema::TableInfo;
 use dbm_core::value::{Affinity, size};
 use dbm_core::{DbKind, Value};
@@ -45,6 +46,19 @@ pub fn set_code(a: &App, sql: &str, kind: DbKind) {
     let (lines, columns) = code::view(sql, kind);
     d.set_code(lines);
     d.set_code_columns(columns);
+    d.set_copy_text(sql.into());
+    d.set_copied(false);
+}
+
+/// Copies statements as a whole script in place of what is shown.
+pub fn copies(a: &App, sql: &[String], kind: DbKind) {
+    a.ui().global::<DialogState>().set_copy_text(ddl::script(kind, sql).into());
+}
+
+pub fn copy_code(a: &mut App) {
+    let text = a.ui().global::<DialogState>().get_copy_text();
+    let done = a.try_copy(text.into());
+    a.ui().global::<DialogState>().set_copied(done);
 }
 
 pub fn accept(a: &mut App) {
@@ -144,8 +158,16 @@ pub fn edited(a: &mut App) {
     d.set_error(Default::default());
     let Some(preview) = &a.dialog.preview else { return };
     // What is missing is only an error when accepting.
-    let sql = preview(a).map_or_else(|missing| format!("-- {missing}"), |all| all.join(";\n"));
-    set_code(a, &sql, DbKind::Sqlite);
+    match preview(a) {
+        Ok(sql) => {
+            set_code(a, &sql.join(";\n"), DbKind::Sqlite);
+            copies(a, &sql, a.dialog.kind);
+        }
+        Err(missing) => {
+            set_code(a, &format!("-- {missing}"), DbKind::Sqlite);
+            d.set_copy_text(Default::default());
+        }
+    }
 }
 
 /// A dialog whose fields make SQL that changes the structure.
@@ -162,6 +184,7 @@ pub fn structure_all(
     preview: impl Fn(&App) -> Result<Vec<String>, String> + 'static,
 ) {
     a.dialog.preview = Some(Box::new(preview));
+    a.dialog.kind = a.kind(conn);
     let conn = conn.to_string();
     a.dialog.accept = Some(Box::new(move |a| {
         let Some(sql) = a.dialog.preview.as_ref().map(|p| p(a)) else { return };
@@ -186,6 +209,8 @@ pub struct CellEdit {
     /// What Save writes or "Save to file" stores, if the text was not touched.
     value: Value,
     touched: bool,
+    /// Counts the values shown: a preview may be late.
+    shown: u32,
 }
 
 pub fn cell(a: &mut App) {
@@ -207,7 +232,8 @@ pub fn cell(a: &mut App) {
     };
     open(a, "cell", &title, "", "OK");
     a.ui().global::<DialogState>().set_read_only(read_only);
-    a.cell = Some(CellEdit { tab, row, col, affinity, text: String::new(), value: Value::Null, touched: false });
+    a.cell =
+        Some(CellEdit { tab, row, col, affinity, text: String::new(), value: Value::Null, touched: false, shown: 0 });
     a.dialog.accept = Some(Box::new(accept_cell));
     let session = a.table_tab(tab).and_then(|t| t.session.clone());
     if let (Some((table, r)), Some(session)) = (whole, session) {
@@ -233,8 +259,16 @@ pub fn cell(a: &mut App) {
 pub fn report(a: &mut App, title: &str, text: &str, report: String) {
     open(a, "cell", title, "", "");
     let affinity = Affinity::Text;
-    a.cell =
-        Some(CellEdit { tab: -1, row: 0, col: 0, affinity, text: String::new(), value: Value::Null, touched: false });
+    a.cell = Some(CellEdit {
+        tab: -1,
+        row: 0,
+        col: 0,
+        affinity,
+        text: String::new(),
+        value: Value::Null,
+        touched: false,
+        shown: 0,
+    });
     a.ui().global::<DialogState>().set_read_only(true);
     show_value(a, Value::Text(report));
     a.ui().global::<DialogState>().set_text(text.into());
@@ -280,7 +314,43 @@ fn show_value(a: &mut App, value: Value) {
         c.text = text;
         c.value = value;
         c.touched = false;
+        c.shown += 1;
     }
+    show_preview(a);
+}
+
+/// Shows the file that a BLOB holds, if it is one that can be shown.
+fn show_preview(a: &mut App) {
+    let ui = a.ui();
+    let d = ui.global::<DialogState>();
+    d.set_preview_kind(Default::default());
+    d.set_preview_image(Default::default());
+    d.set_preview_text(Default::default());
+    let Some(CellEdit { value: Value::Blob(bytes), shown, .. }) = &a.cell else { return };
+    let length = size(bytes.len());
+    let Some(format) = preview::picture_format(bytes) else {
+        if let Some((text, cut)) = preview::text(bytes) {
+            d.set_preview_text(text.into());
+            d.set_preview_info(format!("Text · {length}{}", if cut { ", the start" } else { "" }).into());
+            d.set_preview_kind("text".into());
+        }
+        return;
+    };
+    let (bytes, dialog, shown) = (bytes.clone(), a.dialog_count, *shown);
+    let work = async move { tokio::task::spawn_blocking(move || preview::picture(&bytes, format)).await };
+    a.spawn(work, move |a, r| {
+        if a.dialog_count != dialog || a.cell.as_ref().is_none_or(|c| c.shown != shown) {
+            return;
+        }
+        // A broken picture stays as it is: bytes.
+        let Ok(Ok(p)) = r else { return };
+        let pixels = slint::SharedPixelBuffer::clone_from_slice(&p.pixels, p.shown.0, p.shown.1);
+        let ui = a.ui();
+        let d = ui.global::<DialogState>();
+        d.set_preview_image(slint::Image::from_rgba8(pixels));
+        d.set_preview_info(format!("{} · {} × {} · {length}", p.format, p.size.0, p.size.1).into());
+        d.set_preview_kind("image".into());
+    });
 }
 
 fn current_value(a: &App) -> Option<Value> {

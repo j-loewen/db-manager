@@ -18,6 +18,7 @@ mod frame;
 mod grid;
 mod import_ui;
 mod menu;
+mod preview;
 mod query_ui;
 mod server_ui;
 mod settings_ui;
@@ -390,6 +391,7 @@ fn wire(ui: &MainWindow) {
             dialogs::edited(a);
         })
     });
+    s.on_copy_code(|| with(dialogs::copy_code));
     s.on_add_column(|| with(structure_ui::dialog_add_column));
     s.on_remove_column(|i| with(|a| structure_ui::dialog_remove_column(a, i)));
     s.on_key_table_edited(|| with(structure_ui::key_table_edited));

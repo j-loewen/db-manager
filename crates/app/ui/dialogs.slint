@@ -13,6 +13,21 @@ component Preview inherits CodeView {
     lines: DialogState.code;
     columns: DialogState.code-columns;
     min-height: 60px;
+    if DialogState.copy-text != "": Rectangle {
+        x: parent.width - self.width - 14px;
+        y: 4px;
+        width: button.preferred-width;
+        height: 28px;
+        border-radius: 5px;
+        background: Theme.surface;
+        button := ToolButton {
+            text: DialogState.copied ? "Copied" : "Copy";
+            icon: Icons.copy;
+            framed: true;
+            tooltip: "Copy the SQL to run it yourself";
+            clicked => { DialogState.copy-code(); }
+        }
+    }
 }
 
 component ConfirmDialog inherits Dialog {
@@ -51,9 +66,11 @@ component CellDialog inherits Dialog {
     dialog-height: 560px;
     enter: false;
     closes-only: DialogState.read-only;
+    property <bool> previewed: DialogState.preview-kind != "" && DialogState.show-preview;
     HorizontalLayout {
         spacing: 6px;
-        Text { text: DialogState.text; color: Theme.text-secondary; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+        Text { text: previewed ? DialogState.preview-info : DialogState.text; color: Theme.text-secondary; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+        if DialogState.preview-kind != "": ToolButton { text: "Preview"; show-icon: false; framed: true; checked: DialogState.show-preview; tooltip: DialogState.show-preview ? "Show the bytes" : "Show what is in the file"; clicked => { DialogState.show-preview = !DialogState.show-preview; } }
         if !DialogState.read-only: ToolButton { text: "Set NULL"; show-icon: false; framed: true; clicked => { DialogState.set-null(); } }
         if !DialogState.read-only: ToolButton { text: "Load file …"; show-icon: false; framed: true; clicked => { DialogState.load-file(); } }
         ToolButton { text: "Save to file …"; show-icon: false; framed: true; clicked => { DialogState.save-file(); } }
@@ -61,7 +78,36 @@ component CellDialog inherits Dialog {
     Rectangle {
         vertical-stretch: 1;
         min-height: 80px;
-        edit := TextEdit {
+        if previewed && DialogState.preview-kind == "image": Rectangle {
+            background: Theme.surface;
+            border-width: 1px;
+            border-color: Theme.stroke;
+            border-radius: 4px;
+            init => { root.take-focus(); }
+            picture := Image {
+                // Small pictures are not blown up.
+                width: min(parent.width - 16px, self.source.width * 1px);
+                height: min(parent.height - 16px, self.source.height * 1px);
+                source: DialogState.preview-image;
+                image-fit: contain;
+            }
+        }
+        if previewed && DialogState.preview-kind == "text": TextEdit {
+            x: 0;
+            y: 0;
+            width: 100%;
+            height: 100%;
+            text: DialogState.preview-text;
+            read-only: true;
+            wrap: word-wrap;
+            font-family: Theme.mono;
+            init => { self.focus(); }
+            key-pressed(event) => {
+                if (event.text == Key.Escape) { DialogState.cancel(); return accept; }
+                reject
+            }
+        }
+        if !previewed: TextEdit {
             x: 0;
             y: 0;
             width: 100%;

@@ -184,6 +184,13 @@ async fn primary_keys_and_checks() {
     alter::checks(&s, "T t", "n").await;
     assert_eq!(ok(&s, "SELECT a, b, c, n FROM \"T t\"").await, "1|x|5|7\n2|y|6|7");
 
+    // The copied script deletes no rows that point to the table.
+    ok(&s, "CREATE TABLE d (t INT REFERENCES \"T t\" (a) ON DELETE CASCADE); INSERT INTO d VALUES (1)").await;
+    let t = s.table("T t").await.unwrap();
+    ok(&s, &ddl::script(s.kind(), &ddl::add_check(s.kind(), &t, "", "a > 0").unwrap())).await;
+    assert_eq!(ok(&s, "SELECT count(*) FROM d").await, "1");
+    assert_eq!(ok(&s, "PRAGMA foreign_keys").await, "1");
+
     // The key that another table points to stays.
     ok(
         &s,

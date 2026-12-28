@@ -25,6 +25,8 @@ unicode-width = "0.2"
 slint = "1.19"
 slint-build = "1.19"
 rfd = "0.18"
+# Only to show pictures in BLOBs.
+image = { version = "0.25", default-features = false, features = ["bmp", "gif", "ico", "jpeg", "png", "tiff", "webp"] }
 arboard = { version = "3", default-features = false }
 
 # Dependencies (SQLite above all) stay fast in debug builds.
