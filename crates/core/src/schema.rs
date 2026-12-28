@@ -137,6 +137,24 @@ pub struct ColumnInfo {
     pub auto: bool,
     /// The constraint that holds the default, for databases that name it.
     pub default_name: Option<String>,
+    pub kept: Kept,
+}
+
+/// What a column has besides, and would lose without a word when it is
+/// changed.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Kept {
+    /// The type as it was declared, if `type_name` does not say all: a type of
+    /// the user (SQL Server).
+    pub own_type: Option<String>,
+    /// As SQL, if it is not the usual one.
+    pub collation: Option<String>,
+    /// SQL Server.
+    pub sparse: bool,
+    /// The function that hides the values from others (SQL Server).
+    pub mask: Option<String>,
+    /// DEFAULT ON NULL (Oracle).
+    pub on_null: bool,
 }
 
 impl ColumnInfo {

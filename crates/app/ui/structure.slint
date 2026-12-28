@@ -90,7 +90,7 @@ component TableEditor inherits ScrollView {
                 Cell { text: col.nullable ? "yes" : "no"; width: 80px; color: col.nullable ? Theme.text-secondary : Theme.text; }
                 Cell { text: col.default; width: 170px; font-family: Theme.mono; }
                 Cell { text: col.note; color: Theme.text-secondary; horizontal-stretch: 1; min-width: 0; }
-                if StructureState.editable: ToolButton { icon: Icons.edit; tooltip: "Rename"; clicked => { StructureState.rename-column(i); } }
+                if StructureState.editable: ToolButton { icon: Icons.edit; tooltip: "Change"; clicked => { StructureState.change-column(i); } }
                 if StructureState.editable: ToolButton { icon: Icons.trash; tooltip: "Drop"; clicked => { StructureState.drop-column(i); } }
             }
         }

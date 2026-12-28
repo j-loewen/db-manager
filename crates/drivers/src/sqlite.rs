@@ -503,6 +503,7 @@ fn describe(db: &Connection, name: &str) -> Result<TableInfo> {
                     generated: r.get::<_, i64>(5)? > 1,
                     auto: false,
                     default_name: None,
+                    kept: Default::default(),
                 })
             })?
             .collect()

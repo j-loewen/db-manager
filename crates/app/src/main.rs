@@ -360,7 +360,7 @@ fn wire(ui: &MainWindow) {
     s.on_open_rows(|| with(structure_ui::open_rows));
     s.on_refresh(|| with(structure_ui::reload));
     s.on_add_column(|| with(structure_ui::add_column));
-    s.on_rename_column(|i| with(|a| structure_ui::rename_column(a, i)));
+    s.on_change_column(|i| with(|a| structure_ui::change_column(a, i)));
     s.on_drop_column(|i| with(|a| structure_ui::drop_column(a, i)));
     s.on_add_index(|| with(structure_ui::add_index));
     s.on_drop_index(|i| with(|a| structure_ui::drop_index(a, i)));

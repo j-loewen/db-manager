@@ -1,7 +1,8 @@
 //! SQL for changing the structure of a database.
 
 use crate::dialect::DbKind;
-use crate::schema::{ObjectInfo, ObjectKind, full_name};
+use crate::schema::{ColumnInfo, IndexInfo, ObjectInfo, ObjectKind, TableInfo, full_name};
+use crate::sql::token::{Token, TokenKind, tokenize};
 
 /// A column in the "New table" and "Add column" dialogs.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -118,6 +119,357 @@ pub fn add_column(kind: DbKind, table: &str, c: &NewColumn) -> Result<String, St
         return Ok(format!("ALTER TABLE {} ADD {sql}", kind.quote_table(table)));
     }
     Ok(format!("ALTER TABLE {} ADD COLUMN {}", kind.quote_table(table), column(kind, c, false)))
+}
+
+/// The indexes that make the values of just this column unique, without the
+/// primary key.
+fn unique_indexes<'a>(t: &'a TableInfo, column: &str) -> Vec<&'a IndexInfo> {
+    let same = |i: &&IndexInfo| {
+        i.unique && i.columns == [column] && i.filter.is_none() && !(i.automatic && i.sql.contains(" PRIMARY KEY"))
+    };
+    t.indexes.iter().filter(same).collect()
+}
+
+/// A column as it is, for a dialog that changes it.
+pub fn as_new(t: &TableInfo, c: &ColumnInfo) -> NewColumn {
+    NewColumn {
+        name: c.name.clone(),
+        type_name: c.type_name.clone(),
+        key: c.key > 0,
+        not_null: c.not_null,
+        unique: !unique_indexes(t, &c.name).is_empty(),
+        default: if c.auto { String::new() } else { c.default.clone().unwrap_or_default() },
+    }
+}
+
+/// Whether more than the name of a column can be changed here.
+pub fn can_alter(kind: DbKind, c: &ColumnInfo) -> bool {
+    kind != DbKind::Sqlite && (c.auto || !c.generated)
+}
+
+/// The type has a collation, or in MySQL a character set.
+fn is_text(type_name: &str) -> bool {
+    let base = type_name.split(['(', '[']).next().unwrap_or_default().trim().to_lowercase();
+    matches!(
+        base.as_str(),
+        "char" | "varchar" | "nchar" | "nvarchar" | "character" | "character varying" | "bpchar" | "citext" | "name"
+    ) || base.ends_with("text")
+        || matches!(base.as_str(), "enum" | "set")
+}
+
+/// A type with the collation that the column had.
+fn collated(type_name: &str, c: &ColumnInfo) -> String {
+    match &c.kept.collation {
+        Some(name) if is_text(type_name) && !type_name.to_uppercase().contains("COLLATE") => {
+            format!("{type_name} COLLATE {name}")
+        }
+        _ => type_name.to_string(),
+    }
+}
+
+/// The statements that make a column of the table as wanted. `key` counts for
+/// nothing here.
+pub fn alter_column(kind: DbKind, t: &TableInfo, old: &ColumnInfo, new: &NewColumn) -> Result<Vec<String>, String> {
+    let now = as_new(t, old);
+    // The name as it is needs no quotes to keep its case.
+    let name = if new.name.trim() == old.name { old.name.clone() } else { kind.stored_name(&new.name) };
+    if name.is_empty() {
+        return Err("The column needs a name.".into());
+    }
+    if t.columns.iter().any(|c| c.name != old.name && c.name.eq_ignore_ascii_case(&name)) {
+        return Err(format!("There is already a column named {name}."));
+    }
+    let type_name = new.type_name.trim();
+    if type_name.is_empty() {
+        return Err("The column needs a type.".into());
+    }
+    let change = Change {
+        type_name: (type_name != old.type_name).then_some(type_name),
+        not_null: new.not_null,
+        null_changed: new.not_null != old.not_null,
+        default: new.default.trim(),
+        default_changed: new.default.trim() != now.default.trim(),
+        unique: (new.unique != now.unique).then_some(new.unique),
+    };
+    let renamed = name != old.name;
+    if !renamed && !change.any() {
+        return Err("Nothing is changed yet.".into());
+    }
+    if change.any() && !can_alter(kind, old) {
+        return Err("Only the name of this column can be changed here.".into());
+    }
+    if old.key > 0 && !new.not_null && change.null_changed {
+        return Err("The column belongs to the primary key and cannot be NULL.".into());
+    }
+    if old.auto && change.default_changed {
+        return Err("The database numbers this column, so it cannot have a default.".into());
+    }
+    let mut out = Vec::new();
+    if kind == DbKind::MySql && change.any() {
+        return mysql_alter(t, old, &name, &change).map(|sql| vec![sql]);
+    }
+    let table = kind.quote_table(&t.full_name());
+    let column = kind.quote(&old.name);
+    if change.unique == Some(false) {
+        for i in unique_indexes(t, &old.name) {
+            out.push(match (i.automatic, kind) {
+                // The constraint can have another name than its index.
+                (true, DbKind::Oracle) => format!("ALTER TABLE {table} DROP UNIQUE ({column})"),
+                (true, _) => format!("ALTER TABLE {table} DROP CONSTRAINT {}", kind.quote(&i.name)),
+                _ => drop_object(
+                    kind,
+                    &ObjectInfo {
+                        kind: ObjectKind::Index,
+                        schema: t.schema.clone(),
+                        name: i.name.clone(),
+                        parent: t.full_name(),
+                        ..Default::default()
+                    },
+                ),
+            });
+        }
+    }
+    match kind {
+        DbKind::SqlServer => sql_server_alter(&table, &column, old, &change, &mut out),
+        DbKind::Oracle => oracle_alter(&table, &column, old, &change, &mut out),
+        DbKind::Postgres => postgres_alter(&table, &column, old, &change, &mut out),
+        _ => {}
+    }
+    if change.unique == Some(true) && kind != DbKind::Oracle {
+        out.push(format!("ALTER TABLE {table} ADD UNIQUE ({column})"));
+    }
+    if renamed {
+        out.push(match kind {
+            DbKind::SqlServer => sp_rename(kind, &format!("{table}.{column}"), &name, ", 'COLUMN'"),
+            _ => format!("ALTER TABLE {table} RENAME COLUMN {column} TO {}", kind.quote(&name)),
+        });
+    }
+    Ok(out)
+}
+
+/// What is to be different about a column, besides its name.
+struct Change<'a> {
+    /// The new type.
+    type_name: Option<&'a str>,
+    not_null: bool,
+    null_changed: bool,
+    /// As typed; empty: none.
+    default: &'a str,
+    default_changed: bool,
+    unique: Option<bool>,
+}
+
+impl Change<'_> {
+    fn any(&self) -> bool {
+        self.type_name.is_some() || self.null_changed || self.default_changed || self.unique.is_some()
+    }
+
+    /// The default as SQL; one that stays is not looked at again.
+    fn default_sql(&self, kind: DbKind) -> Option<String> {
+        match self.default {
+            "" => None,
+            d if self.default_changed => Some(default(kind, d)),
+            d => Some(d.to_string()),
+        }
+    }
+}
+
+fn sql_server_alter(table: &str, column: &str, old: &ColumnInfo, change: &Change, out: &mut Vec<String>) {
+    let kind = DbKind::SqlServer;
+    // No type can be changed while a default hangs on the column.
+    let again = change.default_changed || change.type_name.is_some();
+    if again && let Some(name) = &old.default_name {
+        out.push(format!("ALTER TABLE {table} DROP CONSTRAINT {}", kind.quote(name)));
+    }
+    if change.type_name.is_some() || change.null_changed {
+        let same = old.kept.own_type.as_deref().unwrap_or(&old.type_name);
+        // A type of the user brings its collation along and takes no other.
+        let type_name = match (change.type_name, &old.kept.own_type) {
+            (None, Some(own)) => own.clone(),
+            (new, _) => collated(new.unwrap_or(same), old),
+        };
+        let sparse = if old.kept.sparse && !change.not_null { " SPARSE" } else { "" };
+        let null = if change.not_null { "NOT NULL" } else { "NULL" };
+        out.push(format!("ALTER TABLE {table} ALTER COLUMN {column} {type_name}{sparse} {null}"));
+        if let Some(mask) = &old.kept.mask {
+            // Not every mask fits every type; this one does, and hides all.
+            let fits = change.type_name.is_none_or(|t| is_text(t) == is_text(&old.type_name));
+            let mask = if fits { mask.replace('\'', "''") } else { "default()".into() };
+            out.push(format!("ALTER TABLE {table} ALTER COLUMN {column} ADD MASKED WITH (FUNCTION = '{mask}')"));
+        }
+    }
+    if again && let Some(d) = change.default_sql(kind) {
+        let name = old.default_name.as_ref().map(|n| format!("CONSTRAINT {} ", kind.quote(n))).unwrap_or_default();
+        out.push(format!("ALTER TABLE {table} ADD {name}DEFAULT {d} FOR {column}"));
+    }
+}
+
+/// In one statement where that is possible: each is permanent at once.
+fn oracle_alter(table: &str, column: &str, old: &ColumnInfo, change: &Change, out: &mut Vec<String>) {
+    let mut parts: Vec<String> = change.type_name.map(String::from).into_iter().collect();
+    let default = change.default_sql(DbKind::Oracle);
+    let on_null = old.kept.on_null;
+    if change.default_changed || (on_null && change.null_changed) {
+        parts.push(match &default {
+            // Without ON NULL, the column would allow NULL from now on.
+            Some(d) if on_null && change.not_null => format!("DEFAULT ON NULL {d}"),
+            Some(d) => format!("DEFAULT {d}"),
+            None => "DEFAULT NULL".into(),
+        });
+    }
+    // What is so already is an error.
+    let null = match (on_null, change.not_null) {
+        (false, true) if change.null_changed => "NOT NULL",
+        (false, false) if change.null_changed => "NULL",
+        _ => "",
+    };
+    parts.extend([null, if change.unique == Some(true) { "UNIQUE" } else { "" }].map(String::from));
+    parts.retain(|p| !p.is_empty());
+    if !parts.is_empty() {
+        out.push(format!("ALTER TABLE {table} MODIFY ({column} {})", parts.join(" ")));
+    }
+    if on_null && default.is_none() && change.not_null {
+        // It went with ON NULL, but in the same statement that is an error.
+        out.push(format!("ALTER TABLE {table} MODIFY ({column} NOT NULL)"));
+    }
+}
+
+/// The text alone of `'5'::character varying`, which fits any type.
+fn bare_literal(sql: &str) -> &str {
+    let tokens = tokenize(sql, DbKind::Postgres);
+    let code: Vec<&Token> = tokens.iter().filter(|t| t.is_code()).collect();
+    match code.as_slice() {
+        [text, cast, rest @ ..]
+            if text.kind == TokenKind::String
+                && cast.text(sql) == "::"
+                && rest.iter().all(|t| !matches!(t.kind, TokenKind::Operator | TokenKind::String)) =>
+        {
+            text.text(sql)
+        }
+        _ => sql,
+    }
+}
+
+fn postgres_alter(table: &str, column: &str, old: &ColumnInfo, change: &Change, out: &mut Vec<String>) {
+    let mut alter = |what: String| out.push(format!("ALTER TABLE {table} ALTER COLUMN {column} {what}"));
+    let had = old.default.is_some() && !old.auto;
+    if had && (change.type_name.is_some() || (change.default_changed && change.default.is_empty())) {
+        // The server does not convert every default.
+        alter("DROP DEFAULT".into());
+    }
+    if let Some(new) = change.type_name {
+        let base = new.split(['(', '[']).next().unwrap_or_default().trim().to_lowercase();
+        // A cast cuts long texts without a word; without it they are an error.
+        let cuts = is_text(new) || matches!(base.as_str(), "bit" | "varbit" | "bit varying");
+        let using = if cuts { String::new() } else { format!(" USING {column}::{new}") };
+        alter(format!("TYPE {}{using}", collated(new, old)));
+    }
+    if (change.default_changed || (had && change.type_name.is_some()))
+        && let Some(d) = change.default_sql(DbKind::Postgres)
+    {
+        alter(format!("SET DEFAULT {}", if change.default_changed { &d } else { bare_literal(&d) }));
+    }
+    if change.null_changed {
+        alter(format!("{} NOT NULL", if change.not_null { "SET" } else { "DROP" }));
+    }
+}
+
+/// What follows a column's name in MySQL's CREATE TABLE: the type, then each
+/// property by itself.
+fn mysql_parts(line: &str) -> Vec<&str> {
+    const STARTS: [&str; 20] = [
+        "NOT",
+        "NULL",
+        "DEFAULT",
+        "ON",
+        "COMMENT",
+        "AUTO_INCREMENT",
+        "CHECK",
+        "GENERATED",
+        "AS",
+        "INVISIBLE",
+        "VISIBLE",
+        "COLUMN_FORMAT",
+        "STORAGE",
+        "WITH",
+        "WITHOUT",
+        "CHARACTER",
+        "CHARSET",
+        "COLLATE",
+        "CONSTRAINT",
+        "REF_SYSTEM_ID",
+    ];
+    let mut cuts = vec![0];
+    let mut depth = 0;
+    // The piece before: what follows some of them belongs to them.
+    let mut before = String::new();
+    for t in tokenize(line, DbKind::MySql).iter().filter(|t| t.is_code()) {
+        let word = t.text(line).to_uppercase();
+        match t.kind {
+            TokenKind::Open => depth += 1,
+            TokenKind::Close => depth -= 1,
+            _ if depth > 0 || matches!(before.as_str(), "NOT" | "DEFAULT") => {}
+            // Such as /*!80023 INVISIBLE */.
+            TokenKind::String if word.starts_with("/*") => cuts.push(t.start),
+            TokenKind::Word if STARTS.contains(&word.as_str()) => cuts.push(t.start),
+            _ => {}
+        }
+        before = word;
+    }
+    cuts.push(line.len());
+    cuts.windows(2).map(|w| line[w[0]..w[1]].trim()).collect()
+}
+
+/// MySQL wants the whole column again and forgets what is not said, so it is
+/// taken from the CREATE TABLE. One statement, as each is permanent at once.
+fn mysql_alter(t: &TableInfo, old: &ColumnInfo, name: &str, change: &Change) -> Result<String, String> {
+    let kind = DbKind::MySql;
+    let (column, new_column) = (kind.quote(&old.name), kind.quote(name));
+    let mut steps = Vec::new();
+    if change.unique == Some(false) {
+        steps.extend(unique_indexes(t, &old.name).iter().map(|i| format!("DROP INDEX {}", kind.quote(&i.name))));
+    }
+    if change.type_name.is_some() || change.null_changed || change.default_changed || name != old.name {
+        let line = t.sql.lines().find_map(|l| l.trim().strip_prefix(&column)?.strip_prefix(' '));
+        let line = line.ok_or("The server's text of this table is not understood. Use a query.")?;
+        let parts = mysql_parts(line.trim_end_matches(','));
+        let is = |p: &str, word: &str| p.to_uppercase().starts_with(word);
+        let of_text = |p: &&&str| ["CHARACTER", "CHARSET", "COLLATE"].iter().any(|w| is(p, w));
+        let mut sql = vec![change.type_name.unwrap_or(parts[0]).to_string()];
+        let own = change.type_name.is_some_and(|t| {
+            let t = t.to_uppercase();
+            !is_text(&t) || ["CHARACTER SET", "CHARSET", "COLLATE"].iter().any(|w| t.contains(w))
+        });
+        if !own {
+            sql.extend(parts[1..].iter().filter(of_text).map(|p| p.to_string()));
+        }
+        sql.push(if change.not_null { "NOT NULL" } else { "NULL" }.into());
+        if change.default_changed {
+            sql.extend(change.default_sql(kind).map(|d| format!("DEFAULT {d}")));
+        } else if old.default.is_some() {
+            sql.extend(parts[1..].iter().filter(|p| is(p, "DEFAULT")).map(|p| p.to_string()));
+        }
+        let done = |p: &&&str| is(p, "NOT NULL") || is(p, "NULL") || is(p, "DEFAULT") || of_text(p);
+        for p in parts[1..].iter().filter(|p| !done(p)) {
+            // MariaDB has the check of a column here.
+            sql.push(if is(p, "CHECK") { p.replace(&column, &new_column) } else { p.to_string() });
+        }
+        let sql = sql.join(" ");
+        steps.push(match name == old.name {
+            true => format!("MODIFY COLUMN {column} {sql}"),
+            false => format!("CHANGE COLUMN {column} {new_column} {sql}"),
+        });
+    }
+    if change.unique == Some(true) {
+        steps.push(format!("ADD UNIQUE ({new_column})"));
+    }
+    let type_name = change.type_name.unwrap_or(&old.type_name).to_lowercase();
+    let warning = if change.null_changed && change.not_null && type_name.starts_with("timestamp") {
+        "-- MariaDB writes the current time where the value is NULL now.\n"
+    } else {
+        ""
+    };
+    Ok(format!("{warning}ALTER TABLE {} {}", kind.quote_table(&t.full_name()), steps.join(", ")))
 }
 
 /// The new name is taken as it is, without quotes and schema.
@@ -241,6 +593,133 @@ mod tests {
         };
         assert_eq!(drop_object(k, &o(ObjectKind::View, "v")), "DROP VIEW [v]");
         assert_eq!(drop_object(DbKind::SqlServer, &o(ObjectKind::Index, "i")), "DROP INDEX [i] ON [dbo].[t]");
+    }
+
+    fn table(kind: DbKind, c: &ColumnInfo, sql: &str) -> TableInfo {
+        let other = ColumnInfo { name: "id".into(), type_name: "int".into(), ..Default::default() };
+        TableInfo {
+            kind: ObjectKind::Table,
+            schema: kind.has_schemas().then(|| "s".to_string()),
+            name: "t".into(),
+            columns: vec![other, c.clone()],
+            identity: crate::schema::Identity::None(String::new()),
+            indexes: vec![],
+            foreign_keys: vec![],
+            triggers: vec![],
+            sql: sql.into(),
+        }
+    }
+
+    #[test]
+    fn altering() {
+        let old = ColumnInfo {
+            name: "a".into(),
+            type_name: "varchar(5)".into(),
+            default: Some("'x'::character varying".into()),
+            default_name: Some("DF".into()),
+            kept: crate::schema::Kept {
+                collation: Some("C".into()),
+                sparse: true,
+                mask: Some("partial(1,'x',1)".into()),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let k = DbKind::Postgres;
+        let t = table(k, &old, "");
+        let same = as_new(&t, &old);
+        let alter = |c: &NewColumn| alter_column(k, &t, &old, c);
+        assert!(alter(&same).unwrap_err().contains("Nothing"));
+        assert!(alter(&NewColumn { name: "ID".into(), ..same.clone() }).unwrap_err().contains("already"));
+        assert!(alter(&NewColumn { type_name: " ".into(), ..same.clone() }).is_err());
+        let a = "ALTER TABLE \"s\".\"t\" ALTER COLUMN \"a\"";
+        let longer = NewColumn { type_name: "varchar(9)".into(), ..same.clone() };
+        assert_eq!(
+            alter(&longer).unwrap(),
+            [format!("{a} DROP DEFAULT"), format!("{a} TYPE varchar(9) COLLATE C"), format!("{a} SET DEFAULT 'x'")]
+        );
+        let number = NewColumn {
+            type_name: "integer".into(),
+            default: "5".into(),
+            not_null: true,
+            unique: true,
+            name: "\"B\"".into(),
+            ..same.clone()
+        };
+        assert_eq!(
+            alter(&number).unwrap(),
+            [
+                format!("{a} DROP DEFAULT"),
+                format!("{a} TYPE integer USING \"a\"::integer"),
+                format!("{a} SET DEFAULT 5"),
+                format!("{a} SET NOT NULL"),
+                "ALTER TABLE \"s\".\"t\" ADD UNIQUE (\"a\")".into(),
+                "ALTER TABLE \"s\".\"t\" RENAME COLUMN \"a\" TO \"B\"".into(),
+            ]
+        );
+        assert_eq!(bare_literal("'a'::text || 'b'::text"), "'a'::text || 'b'::text");
+
+        // SQL Server: nothing that hangs on the column gets lost.
+        let k = DbKind::SqlServer;
+        let t = table(k, &old, "");
+        let a = "ALTER TABLE [s].[t]";
+        assert_eq!(
+            alter_column(k, &t, &old, &longer).unwrap(),
+            [
+                format!("{a} DROP CONSTRAINT [DF]"),
+                format!("{a} ALTER COLUMN [a] varchar(9) COLLATE C SPARSE NULL"),
+                format!("{a} ALTER COLUMN [a] ADD MASKED WITH (FUNCTION = 'partial(1,''x'',1)')"),
+                format!("{a} ADD CONSTRAINT [DF] DEFAULT 'x'::character varying FOR [a]"),
+            ]
+        );
+
+        let k = DbKind::Oracle;
+        let on_null = crate::schema::Kept { on_null: true, ..Default::default() };
+        let old = ColumnInfo { not_null: true, default: Some("3".into()), kept: on_null, ..old };
+        let t = table(k, &old, "");
+        let same = as_new(&t, &old);
+        let alter = |c: NewColumn| alter_column(k, &t, &old, &c).unwrap().join(";");
+        let a = "ALTER TABLE \"s\".\"t\" MODIFY (\"a\"";
+        assert_eq!(alter(NewColumn { default: "4".into(), ..same.clone() }), format!("{a} DEFAULT ON NULL 4)"));
+        assert_eq!(alter(NewColumn { default: "".into(), ..same.clone() }), format!("{a} DEFAULT NULL);{a} NOT NULL)"));
+        assert_eq!(alter(NewColumn { not_null: false, ..same }), format!("{a} DEFAULT 3)"));
+    }
+
+    #[test]
+    fn altering_mysql() {
+        let k = DbKind::MySql;
+        let line = "varchar(5) CHARACTER SET latin1 COLLATE latin1_bin /*!50606 COLUMN_FORMAT DYNAMIC */ NOT NULL \
+                    DEFAULT 'not null, on' COMMENT 'it''s DEFAULT' /*!80023 INVISIBLE */ CHECK (`a` <> 'x')";
+        assert_eq!(mysql_parts(line).len(), 9);
+        assert_eq!(
+            mysql_parts("datetime(3) DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3)"),
+            ["datetime(3)", "DEFAULT CURRENT_TIMESTAMP(3)", "ON UPDATE CURRENT_TIMESTAMP(3)"]
+        );
+        assert_eq!(mysql_parts("int(10) unsigned DEFAULT NULL"), ["int(10) unsigned", "DEFAULT NULL"]);
+        let old = ColumnInfo {
+            name: "a".into(),
+            type_name: "varchar(5)".into(),
+            not_null: true,
+            default: Some("'not null, on'".into()),
+            ..Default::default()
+        };
+        let t = table(k, &old, &format!("CREATE TABLE `t` (\n  `id` int,\n  `a` {line},\n  KEY `a` (`a`)\n)"));
+        let same = as_new(&t, &old);
+        let alter = |c: NewColumn| alter_column(k, &t, &old, &c).unwrap().join(";");
+        assert_eq!(
+            alter(NewColumn { name: "b".into(), type_name: "varchar(9)".into(), not_null: false, ..same.clone() }),
+            "ALTER TABLE `t` CHANGE COLUMN `a` `b` varchar(9) CHARACTER SET latin1 COLLATE latin1_bin NULL \
+             DEFAULT 'not null, on' /*!50606 COLUMN_FORMAT DYNAMIC */ COMMENT 'it''s DEFAULT' /*!80023 INVISIBLE */ \
+             CHECK (`b` <> 'x')"
+        );
+        let number = alter(NewColumn { type_name: "int".into(), default: "1".into(), unique: true, ..same.clone() });
+        assert!(number.starts_with("ALTER TABLE `t` MODIFY COLUMN `a` int NOT NULL DEFAULT 1 /*!50606"), "{number}");
+        assert!(number.ends_with("CHECK (`a` <> 'x'), ADD UNIQUE (`a`)"), "{number}");
+        assert_eq!(alter(NewColumn { unique: true, ..same.clone() }), "ALTER TABLE `t` ADD UNIQUE (`a`)");
+        let time = ColumnInfo { type_name: "timestamp".into(), not_null: false, ..old.clone() };
+        let filled = alter_column(k, &t, &time, &NewColumn { not_null: true, ..as_new(&t, &time) }).unwrap();
+        assert!(filled[0].starts_with("-- MariaDB writes the current time"), "{}", filled[0]);
+        assert_eq!(alter(NewColumn { name: "b".into(), ..same }), "ALTER TABLE `t` RENAME COLUMN `a` TO `b`");
     }
 
     #[test]

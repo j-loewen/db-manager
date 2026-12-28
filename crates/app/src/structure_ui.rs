@@ -551,6 +551,7 @@ pub fn new_table(a: &mut App, conn: &str) {
     let ui = a.ui();
     let d = ui.global::<DialogState>();
     d.set_single_column(false);
+    d.set_existing_column(false);
     let kind = a.kind(conn);
     let id = NewColumn { name: "id".into(), r#type: kind.usual_types().0.into(), key: true, ..Default::default() };
     d.set_columns(ModelRc::new(VecModel::from(vec![id, column(kind)])));
@@ -596,6 +597,7 @@ pub fn add_column(a: &mut App) {
     let ui = a.ui();
     let d = ui.global::<DialogState>();
     d.set_single_column(true);
+    d.set_existing_column(false);
     let kind = a.kind(&conn);
     d.set_columns(ModelRc::new(VecModel::from(vec![column(kind)])));
     dialogs::structure(a, &conn, move |a| {
@@ -611,22 +613,65 @@ fn rename(a: &mut App, conn: &str, title: &str, old: &str, sql: impl Fn(&str) ->
     dialogs::structure(a, conn, move |a| sql(&a.ui().global::<DialogState>().get_name()));
 }
 
-pub fn rename_column(a: &mut App, i: i32) {
+/// Whether the rows of a table were edited and not saved.
+fn unsaved_rows(a: &App, conn: &str, name: &str) -> bool {
+    let unsaved = |t: &Tab| {
+        t.conn == conn && matches!(&t.page, Page::Table(t) if t.name.eq_ignore_ascii_case(name) && t.changes() > 0)
+    };
+    a.tabs.iter().any(unsaved)
+}
+
+const SAVE_FIRST: &str = "Save or discard the changes in this table first.";
+
+/// Changes a column; where only its name can be changed, asks for that.
+pub fn change_column(a: &mut App, i: i32) {
     let Some((conn, t)) = current(a) else { return };
-    let Some(c) = usize::try_from(i).ok().and_then(|i| t.columns.get(i)).map(|c| c.name.clone()) else { return };
+    let Some(old) = usize::try_from(i).ok().and_then(|i| t.columns.get(i)).cloned() else { return };
     let kind = a.kind(&conn);
-    let old = c.clone();
-    rename(a, &conn, &format!("Rename column {c}"), &c, move |new| ddl::rename_column(kind, &t.full_name(), &old, new));
+    if !ddl::can_alter(kind, &old) {
+        return rename_column(a, &conn, &t, old.name);
+    }
+    if unsaved_rows(a, &conn, &t.full_name()) {
+        return a.notice(SAVE_FIRST, true);
+    }
+    let text = "A new type converts all values: some may be rounded or lose a part, such as the time of a date. \
+                On a large table this can take a while, and others may have to wait.";
+    dialogs::open(a, "table", &format!("Change column {}", old.name), text, "Change");
+    // These make a numbered column and are no types for one that exists.
+    let types = kind.types().iter().filter(|t| !t.contains("AUTO") && **t != "serial");
+    let types: Vec<slint::SharedString> = types.map(|t| (*t).into()).collect();
+    let ui = a.ui();
+    let d = ui.global::<DialogState>();
+    d.set_types(ModelRc::new(VecModel::from(types)));
+    d.set_single_column(true);
+    d.set_existing_column(true);
+    let c = ddl::as_new(&t, &old);
+    let shown = NewColumn {
+        name: c.name.into(),
+        r#type: c.type_name.into(),
+        key: c.key,
+        not_null: c.not_null,
+        unique: c.unique,
+        default: c.default.into(),
+    };
+    d.set_columns(ModelRc::new(VecModel::from(vec![shown])));
+    dialogs::structure_all(a, &conn, move |a| {
+        let columns = dialogs::new_columns(a);
+        ddl::alter_column(kind, &t, &old, columns.first().ok_or("The column needs a name.")?)
+    });
+}
+
+fn rename_column(a: &mut App, conn: &str, t: &TableInfo, c: String) {
+    let kind = a.kind(conn);
+    let (old, table) = (c.clone(), t.full_name());
+    rename(a, conn, &format!("Rename column {c}"), &c, move |new| ddl::rename_column(kind, &table, &old, new));
 }
 
 pub fn rename_table(a: &mut App, conn: &str, name: &str) {
     let kind = a.kind(conn);
     let old = name.to_string();
-    let unsaved = |t: &Tab| {
-        t.conn == conn && matches!(&t.page, Page::Table(t) if t.name.eq_ignore_ascii_case(name) && t.changes() > 0)
-    };
-    if a.tabs.iter().any(unsaved) {
-        return a.notice("Save or discard the changes in this table first.", true);
+    if unsaved_rows(a, conn, name) {
+        return a.notice(SAVE_FIRST, true);
     }
     // A server keeps the table in its schema; only the name is asked for.
     let (schema, short) = if kind.has_schemas() { schema::split_name(name) } else { (None, name.to_string()) };

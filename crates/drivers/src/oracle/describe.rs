@@ -5,7 +5,8 @@ use super::{Db, KIND};
 use crate::{DbError, Result};
 use dbm_core::Value;
 use dbm_core::schema::{
-    ColumnInfo, ForeignKey, Identity, IndexInfo, ObjectInfo, ObjectKind, TableInfo, TriggerInfo, full_name, split_name,
+    ColumnInfo, ForeignKey, Identity, IndexInfo, Kept, ObjectInfo, ObjectKind, TableInfo, TriggerInfo, full_name,
+    split_name,
 };
 use dbm_core::sql::token::{Token, TokenKind, tokenize};
 use dbm_core::value::Affinity;
@@ -271,7 +272,7 @@ pub fn table(db: &mut Db, name: &str) -> Result<TableInfo> {
         db,
         "SELECT c.column_name, c.data_type, c.data_type_owner, c.data_length, c.char_length, c.char_used,
          c.data_precision, c.data_scale, c.nullable, c.virtual_column, c.identity_column, i.generation_type,
-         c.data_default FROM all_tab_cols c
+         c.data_default, c.default_on_null FROM all_tab_cols c
          LEFT JOIN all_tab_identity_cols i ON i.owner = c.owner AND i.table_name = c.table_name
          AND i.column_name = c.column_name
          WHERE c.owner = :1 AND c.table_name = :2 AND c.hidden_column = 'NO' ORDER BY c.column_id",
@@ -283,6 +284,9 @@ pub fn table(db: &mut Db, name: &str) -> Result<TableInfo> {
         // XMLTYPE counts as virtual too, but it has nothing it is computed from.
         let (is_virtual, auto) = (yes(&r[9]) && opt(&r[12]).is_some(), yes(&r[10]));
         let default = opt(&r[12]).map(|d| d.trim().to_string()).filter(|d| !auto && !d.is_empty());
+        // So it is after a default was taken away.
+        let default = default.filter(|d| is_virtual || !d.eq_ignore_ascii_case("NULL"));
+        let on_null = default.is_some() && yes(&r[13]);
         let mut c = ColumnInfo {
             name: s(&r[0]),
             type_name: type_text(r),
@@ -290,6 +294,7 @@ pub fn table(db: &mut Db, name: &str) -> Result<TableInfo> {
             default,
             auto,
             generated: is_virtual || (auto && s(&r[11]) == "ALWAYS"),
+            kept: Kept { on_null, ..Default::default() },
             ..Default::default()
         };
         c.affinity = Affinity::of_oracle_type(&c.base_type());
@@ -303,7 +308,7 @@ pub fn table(db: &mut Db, name: &str) -> Result<TableInfo> {
                 let _ = write!(line, " AS ({d})");
             }
             Some(d) => {
-                let _ = write!(line, " DEFAULT {d}");
+                let _ = write!(line, " DEFAULT {}{d}", if on_null { "ON NULL " } else { "" });
             }
             None => {}
         }

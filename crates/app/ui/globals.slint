@@ -418,7 +418,7 @@ export global StructureState {
     callback open-rows();
     callback refresh();
     callback add-column();
-    callback rename-column(int);
+    callback change-column(int);
     callback drop-column(int);
     callback add-index();
     callback drop-index(int);
@@ -530,6 +530,8 @@ export global DialogState {
     // table; one column without name: "Add column"
     in-out property <[NewColumn]> columns;
     in-out property <bool> single-column;
+    /// It is there already and is changed.
+    in-out property <bool> existing-column;
     in-out property <[string]> types;
     // index
     in-out property <[PickItem]> picks;

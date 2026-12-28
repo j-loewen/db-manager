@@ -57,8 +57,8 @@ The files are not signed, so Windows may warn when you open them.
   everything, stop it, and find it again in the history. While a tab has an open
   transaction, it shows the buttons *Commit* and *Rollback*.
 - **Format and minimize SQL,** with your own style under Settings → SQL format.
-- **Structure:** create, rename and drop tables, columns and indexes. The SQL
-  is always shown before it runs.
+- **Structure:** create, rename and drop tables, columns and indexes, and change the type,
+  NOT NULL, UNIQUE and default of a column (not in SQLite). The SQL is always shown before it runs.
 - **Export** a table (with its filter) or a result to CSV, JSON or SQL.
 - **Import** such a file into the same or another table, also of another type of
   database. A dialog shows which column gets what: columns with the same name are matched
@@ -103,7 +103,13 @@ The files are not signed, so Windows may warn when you open them.
   numbers of the file. A switch in the dialog does that; for SQL Server it is
   `IDENTITY_INSERT`, which needs the right to alter the table. The server goes on after them. Only Oracle does not; there, `ALTER TABLE … MODIFY … GENERATED
   BY DEFAULT AS IDENTITY (START WITH LIMIT VALUE)` does it.
-- The type or constraints of an existing column cannot be changed here.
+- Changing a column: SQLite only lets its name be changed here. Primary keys, foreign keys
+  and checks need a query. A text that is too long for the new type is an error in most
+  databases; MySQL cuts it when its strict mode is off.
+  MariaDB writes the current time into a `timestamp` that is NULL when NULL is forbidden.
+- Changing a column: what the server would forget is kept, such as the collation, a comment
+  in MySQL or the masking in SQL Server. A mask for texts becomes `default()`, which hides
+  everything, when the column is no text any more.
 - Linux: without a keyring, passwords are not saved, and the app asks for them.
 - Linux: "Windows user" for SQL Server signs in with Kerberos and needs a ticket (`kinit`).
   This is not tested yet.

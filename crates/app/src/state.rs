@@ -69,7 +69,7 @@ pub struct Tab {
 
 type Action = Box<dyn FnOnce(&mut App)>;
 type Accept = Box<dyn FnMut(&mut App)>;
-type Preview = Box<dyn Fn(&App) -> Result<String, String>>;
+type Preview = Box<dyn Fn(&App) -> Result<Vec<String>, String>>;
 
 /// What the open dialog does.
 #[derive(Default)]

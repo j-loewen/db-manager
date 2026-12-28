@@ -2,6 +2,7 @@
 //! without it these tests do nothing. They work in the database
 //! `db_manager_test`, which they create, and touch no other.
 
+mod alter;
 mod import;
 
 use dbm_core::ddl;
@@ -585,4 +586,54 @@ async fn importing_with_and_without_identity_insert() {
     assert_eq!(skipped.lock().unwrap().first.iter().map(|f| f.0).collect::<Vec<_>>(), [4, 1, 3]);
     ok(&s, "INSERT INTO ident.t (Name) VALUES ('f')").await;
     assert_eq!(rows(&s, &q).await.last().unwrap().values[0], Value::Int(51));
+}
+
+#[tokio::test]
+async fn changing_columns() {
+    let Some(s) = session("al").await else { return };
+    ok(&s, "DROP TYPE IF EXISTS al.nm; CREATE TYPE al.nm FROM varchar(20)").await;
+    let made = "CREATE TABLE al.t (id int IDENTITY(1,1) NOT NULL, k int NOT NULL PRIMARY KEY,
+         m varchar(20) COLLATE Latin1_General_BIN MASKED WITH (FUNCTION = 'partial(1,\"x\",1)') NULL CONSTRAINT dm DEFAULT 'it''s',
+         sp nvarchar(20) SPARSE NULL, own al.nm NULL, n decimal(9,2) NOT NULL DEFAULT 1.5, x xml NULL,
+         u varchar(9) NOT NULL CONSTRAINT uu UNIQUE, d datetime2(3) NULL DEFAULT getdate(), twice AS (k * 2));
+         CREATE UNIQUE INDEX ui ON al.t (n)";
+    ok(&s, made).await;
+    let kept =
+        "SELECT c.name, c.is_sparse, c.is_masked, c.collation_name, t.name, d.name, d.definition FROM sys.columns c
+         JOIN sys.types t ON t.user_type_id = c.user_type_id
+         LEFT JOIN sys.default_constraints d ON d.object_id = c.default_object_id
+         WHERE c.object_id = OBJECT_ID('al.t') ORDER BY c.column_id";
+    let before = ok(&s, kept).await;
+    // A sparse column cannot forbid NULL and stay sparse.
+    alter::nothing_is_lost(&s, "al.t", &["sp", "n", "u"]).await;
+    assert_eq!(ok(&s, kept).await, before);
+
+    ok(&s, "INSERT INTO al.t (k, m, n, u) VALUES (1, '12', 3, 'a')").await;
+    let t = alter::alter(&s, "al.t", "m", |c| c.type_name = "varchar(50)".into()).await;
+    let c = &t.columns[2];
+    assert_eq!((c.type_name.as_str(), c.default_name.as_deref()), ("varchar(50)", Some("dm")));
+    assert!(c.kept.mask.is_some() && c.kept.collation.as_deref() == Some("Latin1_General_BIN"));
+    let t = alter::alter(&s, "al.t", "sp", |c| c.type_name = "nvarchar(50)".into()).await;
+    assert!(t.columns[3].kept.sparse);
+    let t = alter::alter(&s, "al.t", "id", |c| c.type_name = "bigint".into()).await;
+    assert!(t.columns[0].auto && t.columns[0].type_name == "bigint");
+    let t = alter::alter(&s, "al.t", "m", |c| {
+        (c.name, c.type_name, c.default) = ("it's".into(), "int".into(), "7".into());
+        (c.not_null, c.unique) = (true, true);
+    })
+    .await;
+    let c = &t.columns[2];
+    assert_eq!((c.name.as_str(), c.type_name.as_str(), c.default.as_deref()), ("it's", "int", Some("((7))")));
+    assert!(c.not_null && ddl::as_new(&t, c).unique && c.kept.mask.as_deref() == Some("default()"));
+    assert_eq!(ok(&s, "SELECT [it's] FROM al.t").await, [[Value::Int(12)]]);
+    for name in ["u", "n", "it's"] {
+        let t = alter::alter(&s, "al.t", name, |c| (c.unique, c.default) = (false, "".into())).await;
+        let c = t.columns.iter().find(|c| c.name == name).unwrap();
+        assert!(c.default.is_none() && !ddl::as_new(&t, c).unique, "{name}");
+    }
+    // What fails changes nothing.
+    let before = s.table("al.t").await.unwrap();
+    let fails = alter::try_alter(&s, "al.t", "u", |c| (c.default, c.type_name) = ("x".into(), "int".into())).await;
+    assert!(fails.is_err());
+    assert_eq!(s.table("al.t").await.unwrap(), before);
 }

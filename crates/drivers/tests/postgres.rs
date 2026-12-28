@@ -3,6 +3,7 @@
 //! without it these tests do nothing.
 //! Each works in a schema of its own.
 
+mod alter;
 mod import;
 
 use dbm_core::ddl;
@@ -718,4 +719,48 @@ async fn importing() {
     assert_eq!(last.values, [Value::Int(3), Value::Int(3), t("z")]);
     ok(&s, "CREATE TABLE m (id integer PRIMARY KEY, name varchar(50) NOT NULL, amount numeric(10,2), day timestamp, note text)").await;
     import::many(&s, "t_imp.m").await;
+}
+
+#[tokio::test]
+async fn changing_columns() {
+    let Some(s) = session("t_alter").await else { return };
+    ok(&s, "CREATE DOMAIN dom AS integer; CREATE TABLE a (id integer GENERATED ALWAYS AS IDENTITY, k integer PRIMARY KEY, s serial,
+        c varchar(20) COLLATE \"C\" DEFAULT '5', b boolean DEFAULT true, n numeric(9,3) UNIQUE, d dom DEFAULT 3,
+        l text[] DEFAULT '{}', ts timestamp DEFAULT now(), \"Up\" text, g integer GENERATED ALWAYS AS (k * 2) STORED);
+        CREATE UNIQUE INDEX ub ON a (ts); COMMENT ON COLUMN a.c IS 'note';
+        INSERT INTO a (k, c, n, \"Up\") VALUES (1, '12', 1.5, 'abcdef')").await;
+    alter::nothing_is_lost(&s, "t_alter.a", &[]).await;
+
+    let t = alter::alter(&s, "t_alter.a", "c", |c| c.type_name = "varchar(50)".into()).await;
+    assert!(t.sql.contains("\"c\" varchar(50) COLLATE pg_catalog.\"C\" DEFAULT '5'::character varying"), "{}", t.sql);
+    let t = alter::alter(&s, "t_alter.a", "c", |c| c.type_name = "integer".into()).await;
+    assert!(t.columns[3].type_name == "integer" && t.columns[3].default.is_some());
+    ok(&s, "INSERT INTO a (k) VALUES (2)").await;
+    assert_eq!(ok(&s, "SELECT c FROM a ORDER BY k").await, [[Value::Int(12)], [Value::Int(5)]]);
+    for name in ["id", "s"] {
+        let t = alter::alter(&s, "t_alter.a", name, |c| c.type_name = "bigint".into()).await;
+        assert_eq!(t.columns.iter().find(|c| c.name == name).unwrap().type_name, "bigint");
+    }
+    ok(&s, "INSERT INTO a (k, ts) VALUES (3, '2024-01-01')").await;
+    assert_eq!(ok(&s, "SELECT id, s FROM a WHERE k = 3").await, [[Value::Int(3), Value::Int(3)]]);
+
+    // A text that is too long is an error, and is not cut.
+    let e = alter::try_alter(&s, "t_alter.a", "Up", |c| c.type_name = "varchar(3)".into()).await.unwrap_err();
+    assert!(e.message.contains("too long"), "{e}");
+    let t = alter::alter(&s, "t_alter.a", "Up", |c| {
+        (c.name, c.type_name, c.default) = ("low".into(), "varchar(30)".into(), "it's".into());
+        c.unique = true;
+    })
+    .await;
+    let c = &t.columns[9];
+    assert_eq!((c.name.as_str(), c.default.as_deref()), ("low", Some("'it''s'::character varying")));
+    for name in ["low", "n", "ts"] {
+        let t = alter::alter(&s, "t_alter.a", name, |c| (c.unique, c.default) = (false, "".into())).await;
+        let c = t.columns.iter().find(|c| c.name == name).unwrap();
+        assert!(c.default.is_none() && !ddl::as_new(&t, c).unique, "{name}");
+    }
+    let before = s.table("t_alter.a").await.unwrap();
+    let fails = alter::try_alter(&s, "t_alter.a", "low", |c| (c.not_null, c.unique) = (true, true)).await;
+    assert!(fails.is_err());
+    assert_eq!(s.table("t_alter.a").await.unwrap(), before);
 }

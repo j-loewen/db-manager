@@ -6,7 +6,8 @@ use super::wire::{Client, text};
 use crate::{DbError, Result};
 use dbm_core::Value;
 use dbm_core::schema::{
-    ColumnInfo, ForeignKey, Identity, IndexInfo, ObjectInfo, ObjectKind, TableInfo, TriggerInfo, full_name, split_name,
+    ColumnInfo, ForeignKey, Identity, IndexInfo, Kept, ObjectInfo, ObjectKind, TableInfo, TriggerInfo, full_name,
+    split_name,
 };
 use dbm_core::sql::token::{TokenKind, tokenize};
 use dbm_core::value::Affinity;
@@ -303,12 +304,15 @@ async fn columns(c: &mut Client, oid: &str, t: &mut TableInfo) -> Result<Vec<Str
             default: opt(&r[3]),
             auto: !identity.is_empty(),
             generated: identity == "a" || !computed.is_empty(),
+            kept: Kept { collation: opt(&r[6]), ..Default::default() },
             ..Default::default()
         };
         let base = opt(&r[7]).map(|b| ColumnInfo { type_name: short_type(&b), ..Default::default() });
         col.affinity = Affinity::of_postgres_type(&base.as_ref().unwrap_or(&col).base_type());
         let numbered = yes(&r[8]) && col.default.as_deref().is_some_and(|d| d.starts_with("nextval("));
         let serial = match col.type_name.as_str() {
+            // One that allows NULL now is no serial any more.
+            _ if !col.not_null => "",
             "smallint" => "smallserial",
             "integer" => "serial",
             "bigint" => "bigserial",

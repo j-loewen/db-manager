@@ -1,6 +1,6 @@
 import { CheckBox, ComboBox, ListView, ScrollView, TextEdit } from "std-widgets.slint";
 import { AppState, DialogState, Icons, ImportState, Theme } from "globals.slint";
-import { CodeView, Field, ToolButton } from "controls.slint";
+import { ChoiceField, CodeView, Field, ToolButton } from "controls.slint";
 import { ConnectDialog } from "connect.slint";
 import { Dialog } from "dialog.slint";
 
@@ -91,8 +91,9 @@ component CellDialog inherits Dialog {
 component TableDialog inherits Dialog {
     has-field: true;
     dialog-width: 880px;
-    dialog-height: DialogState.single-column ? 280px : 620px;
+    dialog-height: DialogState.existing-column ? 400px : DialogState.single-column ? 280px : 620px;
     enter: false;
+    if DialogState.existing-column: Text { text: DialogState.text; color: Theme.text-secondary; wrap: word-wrap; }
     if !DialogState.single-column: VerticalLayout {
         vertical-stretch: 0;
         height: 48px;
@@ -106,10 +107,10 @@ component TableDialog inherits Dialog {
         HorizontalLayout {
             spacing: 8px;
             Label { text: "Column"; width: 210px; }
-            Label { text: "Type"; width: 140px; }
+            Label { text: "Type"; width: 180px; }
             Label { text: DialogState.single-column ? "" : "Key"; width: 44px; }
             Label { text: "Not NULL"; width: 60px; }
-            Label { text: DialogState.single-column ? "" : "Unique"; width: 52px; }
+            Label { text: DialogState.single-column && !DialogState.existing-column ? "" : "Unique"; width: 52px; }
             Label { text: "Default"; horizontal-stretch: 1; }
         }
         ScrollView {
@@ -129,15 +130,16 @@ component TableDialog inherits Dialog {
                         edited(t) => { col.name = t; DialogState.edited(); }
                         escaped => { DialogState.cancel(); }
                     }
-                    ComboBox {
-                        width: 140px;
-                        model: DialogState.types;
-                        current-value: col.type;
-                        selected(t) => { col.type = t; DialogState.edited(); }
+                    ChoiceField {
+                        width: 180px;
+                        text: col.type;
+                        choices: DialogState.types;
+                        edited(t) => { col.type = t; DialogState.edited(); }
+                        escaped => { DialogState.cancel(); }
                     }
                     Rectangle { width: 44px; if !DialogState.single-column: CheckBox { x: 0; checked: col.key; toggled => { col.key = self.checked; DialogState.edited(); } } }
                     Rectangle { width: 60px; CheckBox { x: 0; checked: col.not-null; toggled => { col.not-null = self.checked; DialogState.edited(); } } }
-                    Rectangle { width: 52px; if !DialogState.single-column: CheckBox { x: 0; checked: col.unique; toggled => { col.unique = self.checked; DialogState.edited(); } } }
+                    Rectangle { width: 52px; if !DialogState.single-column || DialogState.existing-column: CheckBox { x: 0; checked: col.unique; toggled => { col.unique = self.checked; DialogState.edited(); } } }
                     Field {
                         horizontal-stretch: 1;
                         text: col.default;
@@ -159,7 +161,7 @@ component TableDialog inherits Dialog {
             ToolButton { text: "Add column"; icon: Icons.plus; clicked => { DialogState.add-column(); } }
         }
     }
-    Preview { height: DialogState.single-column ? 64px : 170px; }
+    Preview { height: DialogState.existing-column ? 150px : DialogState.single-column ? 64px : 170px; }
 }
 
 /// Which column of the table gets what from the file.

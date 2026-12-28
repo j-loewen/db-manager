@@ -10,7 +10,8 @@ use dbm_core::export::RowSink;
 use dbm_core::import::NewRows;
 use dbm_core::query::{Statement, TableQuery, long_columns};
 use dbm_core::schema::{
-    ColumnInfo, ForeignKey, Identity, IndexInfo, ObjectInfo, ObjectKind, TableInfo, TriggerInfo, full_name, split_name,
+    ColumnInfo, ForeignKey, Identity, IndexInfo, Kept, ObjectInfo, ObjectKind, TableInfo, TriggerInfo, full_name,
+    split_name,
 };
 use dbm_core::sql::batch::{batches, may_write};
 use dbm_core::sql::split::{Verb, statements};
@@ -886,11 +887,17 @@ async fn describe(client: &mut TdsClient, cancel: &CancelHandle, name: &str) -> 
          WHERE object_id = @t AND type IN ('U', 'V');
          SELECT c.name, t.name, st.name, c.max_length, c.precision, c.scale, c.is_nullable, c.is_computed, c.is_identity,
          d.definition, d.name, cc.definition, SCHEMA_NAME(t.schema_id), t.is_user_defined, c.generated_always_type,
-         c.collation_name, CAST(ic.seed_value AS bigint), CAST(ic.increment_value AS bigint), cc.is_persisted
+         c.collation_name, CAST(ic.seed_value AS bigint), CAST(ic.increment_value AS bigint), cc.is_persisted,
+         c.is_sparse, m.masking_function,
+         CASE WHEN c.collation_name <> CONVERT(nvarchar(128), DATABASEPROPERTYEX(DB_NAME(), 'Collation')) THEN 1 END,
+         (SELECT 'xml(' + CASE WHEN c.is_xml_document = 1 THEN 'DOCUMENT ' ELSE 'CONTENT ' END
+         + QUOTENAME(SCHEMA_NAME(x.schema_id)) + '.' + QUOTENAME(x.name) + ')' FROM sys.xml_schema_collections x
+         WHERE x.xml_collection_id = c.xml_collection_id AND c.xml_collection_id > 0)
          FROM sys.columns c JOIN sys.types t ON t.user_type_id = c.user_type_id
          LEFT JOIN sys.types st ON st.user_type_id = c.system_type_id
          LEFT JOIN sys.default_constraints d ON d.object_id = c.default_object_id
          LEFT JOIN sys.computed_columns cc ON cc.object_id = c.object_id AND cc.column_id = c.column_id
+         LEFT JOIN sys.masked_columns m ON m.object_id = c.object_id AND m.column_id = c.column_id
          LEFT JOIN sys.identity_columns ic ON ic.object_id = c.object_id AND ic.column_id = c.column_id
          WHERE c.object_id = @t ORDER BY c.column_id;
          SELECT i.name, i.is_unique, i.is_primary_key, i.is_unique_constraint, i.type_desc, i.filter_definition,
@@ -969,6 +976,13 @@ async fn describe(client: &mut TdsClient, cancel: &CancelHandle, name: &str) -> 
             auto,
             default_name: opt(&r[10]),
             type_name,
+            kept: Kept {
+                own_type: own_type.then(|| full_type(&s(&r[12]), &s(&r[1]))).or_else(|| opt(&r[22])),
+                collation: opt(&r[15]).filter(|_| !r[21].is_null()),
+                sparse: yes(&r[19]),
+                mask: opt(&r[20]),
+                on_null: false,
+            },
         };
         let mut line = KIND.quote(&column.name);
         if computed {

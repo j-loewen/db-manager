@@ -3,6 +3,7 @@
 //! it these tests do nothing. The login must be allowed to create databases:
 //! each test has its own, and drops it at the end.
 
+mod alter;
 mod import;
 
 use dbm_core::ddl;
@@ -1071,4 +1072,56 @@ async fn importing() {
     assert_eq!(insert_or_skip(&s, import.rows(), &Default::default()).await.unwrap(), 3);
     assert_eq!(s.count(&q).await.unwrap(), 5);
     end(&s, "dbmt_imp").await;
+}
+
+#[tokio::test]
+async fn changing_columns() {
+    let Some(s) = session("dbmt_alter").await else { return };
+    let some = if maria() {
+        "h int DEFAULT 1 INVISIBLE, js json DEFAULT '[]'"
+    } else {
+        "h int COLUMN_FORMAT DYNAMIC INVISIBLE, js json"
+    };
+    ok(&s, &format!("CREATE TABLE a (id int PRIMARY KEY AUTO_INCREMENT COMMENT 'it''s, `id`',
+        c varchar(20) CHARACTER SET latin1 COLLATE latin1_bin DEFAULT 'it''s \\\\ DEFAULT' COMMENT 'not null, `c`',
+        d datetime(3) DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3), ts timestamp NULL, e varchar(40) DEFAULT (uuid()),
+        b bit(3) DEFAULT b'101', en enum('a','b,c') NOT NULL DEFAULT 'a', un int(10) unsigned zerofill DEFAULT 3 CHECK (un > 1),
+        n decimal(9,2) DEFAULT -1.5 UNIQUE, `q``x` text, {some}, g int AS (un + 1) STORED); INSERT INTO a (id, c) VALUES (1, '12')")).await;
+    // NOT NULL needs values, and the columns shall have some.
+    ok(&s, "DELETE FROM a").await;
+    alter::nothing_is_lost(&s, "a", &[]).await;
+
+    ok(&s, "INSERT INTO a (id, c) VALUES (1, '12')").await;
+    let t = alter::alter(&s, "a", "c", |c| (c.name, c.type_name) = ("cc".into(), "varchar(50)".into())).await;
+    let line = t.sql.lines().find(|l| l.contains("`cc`")).unwrap();
+    assert!(line.contains("varchar(50) CHARACTER SET latin1 COLLATE latin1_bin"), "{line}");
+    assert!(line.contains("COMMENT 'not null, `c`'") && line.contains("DEFAULT 'it''s "), "{line}");
+    let t = alter::alter(&s, "a", "id", |c| c.type_name = "bigint".into()).await;
+    assert!(
+        t.columns[0].auto && t.columns[0].type_name.starts_with("bigint") && t.sql.contains("COMMENT 'it''s, `id`'")
+    );
+    let t = alter::alter(&s, "a", "cc", |c| {
+        (c.type_name, c.default, c.not_null, c.unique) = ("int".into(), "7".into(), true, true);
+    })
+    .await;
+    let c = &t.columns[1];
+    assert!(c.type_name.starts_with("int") && c.default.as_deref() == Some("7") && c.not_null);
+    assert!(ddl::as_new(&t, c).unique);
+    assert_eq!(ok(&s, "SELECT cc FROM a").await, [[Value::Int(12)]]);
+    for name in ["cc", "n"] {
+        let t = alter::alter(&s, "a", name, |c| (c.unique, c.default) = (false, "".into())).await;
+        let c = t.columns.iter().find(|c| c.name == name).unwrap();
+        assert!(c.default.is_none() && !ddl::as_new(&t, c).unique, "{name}");
+    }
+    if maria() {
+        // The check of a column goes with its name.
+        let t = alter::alter(&s, "a", "un", |c| (c.name, c.default) = ("un2".into(), "4".into())).await;
+        assert!(t.sql.contains("CHECK (`un2` > 1)"), "{}", t.sql);
+    }
+    // What fails changes nothing.
+    let before = s.table("a").await.unwrap();
+    let fails = alter::try_alter(&s, "a", "q`x", |c| (c.name, c.not_null) = ("x".into(), true)).await;
+    assert!(fails.is_err());
+    assert_eq!(s.table("a").await.unwrap(), before);
+    end(&s, "dbmt_alter").await;
 }
