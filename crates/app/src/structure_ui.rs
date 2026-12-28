@@ -628,14 +628,20 @@ pub fn change_column(a: &mut App, i: i32) {
     let Some((conn, t)) = current(a) else { return };
     let Some(old) = usize::try_from(i).ok().and_then(|i| t.columns.get(i)).cloned() else { return };
     let kind = a.kind(&conn);
-    if !ddl::can_alter(kind, &old) {
+    if !ddl::can_alter(&old) {
         return rename_column(a, &conn, &t, old.name);
     }
     if unsaved_rows(a, &conn, &t.full_name()) {
         return a.notice(SAVE_FIRST, true);
     }
-    let text = "A new type converts all values: some may be rounded or lose a part, such as the time of a date. \
-                On a large table this can take a while, and others may have to wait.";
+    let text = if kind == DbKind::Sqlite {
+        "The table is made anew with all its rows, unless only the name or UNIQUE changes. \
+         For a number type, text such as 007 becomes 7; what is no number stays text. \
+         On a large table this can take a while."
+    } else {
+        "A new type converts all values: some may be rounded or lose a part, such as the time of a date. \
+         On a large table this can take a while, and others may have to wait."
+    };
     dialogs::open(a, "table", &format!("Change column {}", old.name), text, "Change");
     // These make a numbered column and are no types for one that exists.
     let types = kind.types().iter().filter(|t| !t.contains("AUTO") && **t != "serial");
@@ -645,7 +651,7 @@ pub fn change_column(a: &mut App, i: i32) {
     d.set_types(ModelRc::new(VecModel::from(types)));
     d.set_single_column(true);
     d.set_existing_column(true);
-    let c = ddl::as_new(&t, &old);
+    let c = ddl::as_new(kind, &t, &old);
     let shown = NewColumn {
         name: c.name.into(),
         r#type: c.type_name.into(),
@@ -655,7 +661,7 @@ pub fn change_column(a: &mut App, i: i32) {
         default: c.default.into(),
     };
     d.set_columns(ModelRc::new(VecModel::from(vec![shown])));
-    dialogs::structure_all(a, &conn, move |a| {
+    dialogs::structure_all(a, &conn, Some(t.clone()), move |a| {
         let columns = dialogs::new_columns(a);
         ddl::alter_column(kind, &t, &old, columns.first().ok_or("The column needs a name.")?)
     });

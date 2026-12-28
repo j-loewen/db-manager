@@ -4,18 +4,20 @@ use crate::{
     ApplyError, Capabilities, DbError, EachResult, InsertError, InsertResult, Outcome, Result, ScriptOutcome, Session,
 };
 use async_trait::async_trait;
+use dbm_core::ddl::{KEY_CHECK, PRIMARY};
 use dbm_core::edits::{Origin, Row, insert};
 use dbm_core::export::RowSink;
 use dbm_core::import::NewRows;
 use dbm_core::query::{Statement, TableQuery};
 use dbm_core::schema::{ColumnInfo, ForeignKey, Identity, IndexInfo, ObjectInfo, ObjectKind, TableInfo, TriggerInfo};
 use dbm_core::sql::split::script;
+use dbm_core::sql::token::{TokenKind, tokenize};
 use dbm_core::value::{Affinity, BIG};
 use dbm_core::{DbKind, Value};
 use rusqlite::types::{Assign, ValueRef};
 use rusqlite::{Connection, ErrorCode, InterruptHandle, OpenFlags, OptionalExtension, ToSql};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::mpsc::{Sender, channel};
 use std::time::{Duration, Instant};
 
@@ -29,6 +31,8 @@ pub struct SqliteSession {
     interrupt: InterruptHandle,
     cancelled: Arc<AtomicBool>,
     read_only: bool,
+    /// The version of the structure when a table was described last.
+    described: Arc<AtomicI64>,
 }
 
 struct Param<'a>(&'a Value);
@@ -142,7 +146,7 @@ impl SqliteSession {
             })
             .map_err(|e| DbError::new(e.to_string()))?;
         let (interrupt, read_only) = opened.await.map_err(|_| closed())??;
-        Ok(SqliteSession { jobs, interrupt, cancelled: Arc::default(), read_only })
+        Ok(SqliteSession { jobs, interrupt, cancelled: Arc::default(), read_only, described: Arc::default() })
     }
 
     async fn call<R: Send + 'static>(
@@ -213,7 +217,13 @@ impl Session for SqliteSession {
 
     async fn table(&self, name: &str) -> Result<TableInfo> {
         let name = name.to_string();
-        self.call(move |db, _| describe(db, &name)).await
+        let described = self.described.clone();
+        self.call(move |db, _| {
+            // Before: what changes in between is noticed then.
+            described.store(schema_version(db).map_err(error)?, Ordering::Relaxed);
+            describe(db, &name)
+        })
+        .await
     }
 
     async fn referenced_by(&self, table: &str) -> Result<Vec<String>> {
@@ -364,19 +374,39 @@ impl Session for SqliteSession {
     }
 
     async fn change_structure(&self, sql: Vec<String>) -> Result<()> {
+        let described = self.described.clone();
         self.call(move |db, _| {
             // With foreign keys on, DROP TABLE first deletes the rows, and
             // with them rows of other tables (ON DELETE CASCADE).
             let keys: bool = db.query_row("PRAGMA foreign_keys", [], |r| r.get(0)).map_err(error)?;
             db.pragma_update(None, "foreign_keys", false).map_err(error)?;
-            let run = |db: &mut Connection| -> rusqlite::Result<()> {
-                let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-                for s in &sql {
-                    tx.execute_batch(s)?;
+            let run = |db: &mut Connection| -> Result<()> {
+                let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(error)?;
+                let checked = sql.iter().any(|s| s == KEY_CHECK);
+                if checked && schema_version(&tx).map_err(error)? != described.load(Ordering::Relaxed) {
+                    return Err(DbError::new("The structure of the database was changed in the meantime. Try again."));
                 }
-                tx.commit()
+                // Keys that were broken before, or cannot be checked, are not
+                // the fault of this change.
+                let broken = if checked { broken_keys(&tx).ok() } else { None };
+                for s in &sql {
+                    if s != KEY_CHECK {
+                        tx.execute_batch(s).map_err(error)?;
+                    } else if let Some(before) = broken {
+                        let now = broken_keys(&tx).map_err(error)?;
+                        if now > before {
+                            let n = now - before;
+                            return Err(DbError::new(format!(
+                                "Rows with a foreign key would point to nothing after this change ({n} rows)."
+                            )));
+                        }
+                    }
+                }
+                tx.commit().map_err(error)
             };
-            let result = run(db).map_err(error);
+            let result = run(db);
+            // It stays on when a statement failed.
+            db.pragma_update(None, "legacy_alter_table", false).map_err(error)?;
             db.pragma_update(None, "foreign_keys", keys).map_err(error)?;
             result
         })
@@ -477,6 +507,35 @@ fn run_one(db: &Connection, sql: &str, limit: usize, stop: &AtomicBool, o: &mut 
     Ok(())
 }
 
+fn schema_version(db: &Connection) -> rusqlite::Result<i64> {
+    db.query_row("PRAGMA schema_version", [], |r| r.get(0))
+}
+
+/// How many foreign keys point to nothing.
+fn broken_keys(db: &Connection) -> rusqlite::Result<u64> {
+    let mut check = db.prepare(KEY_CHECK)?;
+    let mut rows = check.query([])?;
+    let mut n = 0;
+    while rows.next()?.is_some() {
+        n += 1;
+    }
+    Ok(n)
+}
+
+/// The condition of an index for some of the rows.
+fn condition(sql: &str) -> Option<String> {
+    let mut depth = 0;
+    let at = tokenize(sql, DbKind::Sqlite).into_iter().find(|t| {
+        match t.kind {
+            TokenKind::Open => depth += 1,
+            TokenKind::Close => depth -= 1,
+            _ => {}
+        }
+        depth == 0 && t.kind == TokenKind::Word && t.text(sql).eq_ignore_ascii_case("WHERE")
+    })?;
+    Some(sql[at.end..].trim().to_string())
+}
+
 fn describe(db: &Connection, name: &str) -> Result<TableInfo> {
     let row = db
         .query_row("SELECT type, name, coalesce(sql, '') FROM sqlite_master WHERE name = ?1 COLLATE NOCASE AND type IN ('table', 'view')", [name], |r| {
@@ -536,12 +595,16 @@ fn describe(db: &Connection, name: &str) -> Result<TableInfo> {
             .and_then(|mut s| s.query_map([&index], |r| Ok((r.get(0)?, r.get(1)?)))?.collect())
             .map_err(error)?;
         let (columns, descending) = columns.into_iter().unzip();
-        let automatic = r.get::<_, String>(2).map_err(error)? != "c";
+        let origin: String = r.get(2).map_err(error)?;
+        let automatic = origin != "c";
+        let sql: String = r.get(3).map_err(error)?;
         indexes.push(IndexInfo {
             unique: r.get(1).map_err(error)?,
             automatic,
             exact: !automatic,
-            sql: r.get(3).map_err(error)?,
+            kind: if origin == "pk" { PRIMARY.into() } else { String::new() },
+            filter: condition(&sql),
+            sql,
             name: index,
             columns,
             descending,

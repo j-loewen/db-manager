@@ -17,7 +17,8 @@ use dbm_core::sql::minimize::minimize;
 use dbm_core::value::Affinity;
 use dbm_core::{Connection, DbKind, Value};
 use dbm_drivers::{Session, connect, insert_or_skip};
-use std::sync::Arc;
+use std::cell::RefCell;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 const KIND: DbKind = DbKind::SqlServer;
@@ -36,10 +37,23 @@ fn server() -> Option<Connection> {
     })
 }
 
+/// The tests take turns: SQL Server ends one of two that change and read the
+/// structure of the same database at once (deadlock). The turn ends with the
+/// thread, which is the test's own.
+fn take_turn() {
+    static ONE: Mutex<()> = Mutex::new(());
+    thread_local!(static TURN: RefCell<Option<MutexGuard<'static, ()>>> = const { RefCell::new(None) });
+    TURN.with_borrow_mut(|turn| {
+        // A test that failed is no reason for the others to fail.
+        turn.get_or_insert_with(|| ONE.lock().unwrap_or_else(PoisonError::into_inner));
+    });
+}
+
 /// A session with an empty schema of its own.
 async fn session(schema: &str) -> Option<Arc<dyn Session>> {
     static ONCE: tokio::sync::Mutex<bool> = tokio::sync::Mutex::const_new(false);
     let c = server()?;
+    take_turn();
     {
         let mut made = ONCE.lock().await;
         if !*made {
@@ -624,12 +638,12 @@ async fn changing_columns() {
     .await;
     let c = &t.columns[2];
     assert_eq!((c.name.as_str(), c.type_name.as_str(), c.default.as_deref()), ("it's", "int", Some("((7))")));
-    assert!(c.not_null && ddl::as_new(&t, c).unique && c.kept.mask.as_deref() == Some("default()"));
+    assert!(c.not_null && ddl::as_new(KIND, &t, c).unique && c.kept.mask.as_deref() == Some("default()"));
     assert_eq!(ok(&s, "SELECT [it's] FROM al.t").await, [[Value::Int(12)]]);
     for name in ["u", "n", "it's"] {
         let t = alter::alter(&s, "al.t", name, |c| (c.unique, c.default) = (false, "".into())).await;
         let c = t.columns.iter().find(|c| c.name == name).unwrap();
-        assert!(c.default.is_none() && !ddl::as_new(&t, c).unique, "{name}");
+        assert!(c.default.is_none() && !ddl::as_new(KIND, &t, c).unique, "{name}");
     }
     // What fails changes nothing.
     let before = s.table("al.t").await.unwrap();

@@ -641,11 +641,11 @@ async fn changing_columns() {
         (c.name.as_str(), c.type_name.as_str(), c.default.as_deref()),
         ("WORDS", "VARCHAR2(50 CHAR)", Some("'x'"))
     );
-    assert!(c.not_null && ddl::as_new(&t, c).unique);
+    assert!(c.not_null && ddl::as_new(KIND, &t, c).unique);
     for name in ["WORDS", "N", "D"] {
         let t = alter::alter(&s, &table, name, |c| (c.unique, c.default) = (false, "".into())).await;
         let c = t.columns.iter().find(|c| c.name == name).unwrap();
-        assert!(c.default.is_none() && !ddl::as_new(&t, c).unique, "{name}");
+        assert!(c.default.is_none() && !ddl::as_new(KIND, &t, c).unique, "{name}");
     }
     // What fails changes nothing.
     ok(&s, "INSERT INTO al_t (k, words, d) VALUES (1, 'a', SYSDATE); COMMIT").await;

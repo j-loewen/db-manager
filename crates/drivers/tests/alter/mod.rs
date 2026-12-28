@@ -15,7 +15,7 @@ pub async fn try_alter(
 ) -> Result<TableInfo, DbError> {
     let t = s.table(table).await.unwrap();
     let old = t.columns.iter().find(|c| c.name == name).unwrap();
-    let mut new = as_new(&t, old);
+    let mut new = as_new(s.kind(), &t, old);
     edit(&mut new);
     s.change_structure(alter_column(s.kind(), &t, old, &new).unwrap()).await?;
     Ok(s.table(table).await.unwrap())
@@ -32,7 +32,7 @@ pub async fn nothing_is_lost(s: &S, table: &str, but: &[&str]) {
     let before = s.table(table).await.unwrap();
     let mut tried = 0;
     for c in &before.columns {
-        if c.key > 0 || c.auto || !can_alter(s.kind(), c) || but.contains(&c.name.as_str()) {
+        if c.key > 0 || c.auto || !can_alter(c) || but.contains(&c.name.as_str()) {
             continue;
         }
         let there = alter(s, table, &c.name, |n| n.not_null = !n.not_null).await;

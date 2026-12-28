@@ -4,7 +4,7 @@ use crate::state::*;
 use crate::*;
 use dbm_core::Connection;
 use dbm_core::ddl;
-use dbm_core::schema::{ObjectInfo, ObjectKind};
+use dbm_core::schema::{ObjectInfo, ObjectKind, TableInfo};
 use dbm_drivers::{DatabaseInfo, Session};
 use slint::{ModelRc, VecModel};
 use std::collections::{HashMap, HashSet};
@@ -568,11 +568,32 @@ pub fn action(a: &mut App, action: &str) {
 
 /// Runs structure changes and shows what is different afterwards.
 pub fn change(a: &mut App, conn: &str, sql: Vec<String>, done: impl FnOnce(&mut App) + Send + 'static) {
+    change_table(a, conn, None, sql, done);
+}
+
+/// The same, but only while the table is as it was when the SQL was made from
+/// it: what others changed since would be lost.
+pub fn change_table(
+    a: &mut App,
+    conn: &str,
+    before: Option<TableInfo>,
+    sql: Vec<String>,
+    done: impl FnOnce(&mut App) + Send + 'static,
+) {
     let Some(s) = a.session(conn) else { return a.error("The database is not open.") };
     let ui = a.ui();
     ui.global::<DialogState>().set_busy(true);
     let conn = conn.to_string();
-    a.spawn(async move { s.change_structure(sql).await }, move |a, r| {
+    let work = async move {
+        if let Some(t) = before
+            && !s.table(&t.full_name()).await?.same_structure(&t)
+        {
+            let why = "Someone else has changed this table since you opened it. Close this, reload (F5) and try again.";
+            return Err(dbm_drivers::DbError::new(why));
+        }
+        s.change_structure(sql).await
+    };
+    a.spawn(work, move |a, r| {
         let ui = a.ui();
         let d = ui.global::<DialogState>();
         d.set_busy(false);

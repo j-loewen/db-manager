@@ -1091,7 +1091,12 @@ async fn changing_columns() {
     ok(&s, "DELETE FROM a").await;
     alter::nothing_is_lost(&s, "a", &[]).await;
 
-    ok(&s, "INSERT INTO a (id, c) VALUES (1, '12')").await;
+    // A new row is no change of the structure.
+    let before = s.table("a").await.unwrap();
+    ok(&s, "INSERT INTO a (id, c, n) VALUES (1, '12', 1), (70, '1', 2)").await;
+    let after = s.table("a").await.unwrap();
+    assert!(after != before && after.same_structure(&before), "{}", after.sql);
+    ok(&s, "DELETE FROM a WHERE id = 70").await;
     let t = alter::alter(&s, "a", "c", |c| (c.name, c.type_name) = ("cc".into(), "varchar(50)".into())).await;
     let line = t.sql.lines().find(|l| l.contains("`cc`")).unwrap();
     assert!(line.contains("varchar(50) CHARACTER SET latin1 COLLATE latin1_bin"), "{line}");
@@ -1106,12 +1111,12 @@ async fn changing_columns() {
     .await;
     let c = &t.columns[1];
     assert!(c.type_name.starts_with("int") && c.default.as_deref() == Some("7") && c.not_null);
-    assert!(ddl::as_new(&t, c).unique);
+    assert!(ddl::as_new(KIND, &t, c).unique);
     assert_eq!(ok(&s, "SELECT cc FROM a").await, [[Value::Int(12)]]);
     for name in ["cc", "n"] {
         let t = alter::alter(&s, "a", name, |c| (c.unique, c.default) = (false, "".into())).await;
         let c = t.columns.iter().find(|c| c.name == name).unwrap();
-        assert!(c.default.is_none() && !ddl::as_new(&t, c).unique, "{name}");
+        assert!(c.default.is_none() && !ddl::as_new(KIND, &t, c).unique, "{name}");
     }
     if maria() {
         // The check of a column goes with its name.

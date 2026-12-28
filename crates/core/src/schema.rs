@@ -231,6 +231,19 @@ pub struct TableInfo {
 }
 
 impl TableInfo {
+    /// Whether nobody changed the structure in between. MySQL's text also has
+    /// the next number, which every new row changes.
+    pub fn same_structure(&self, other: &TableInfo) -> bool {
+        let fixed = |t: &TableInfo| {
+            let sql = match t.sql.rsplit_once(" AUTO_INCREMENT=") {
+                Some((head, tail)) => format!("{head}{}", tail.trim_start_matches(|c: char| c.is_ascii_digit())),
+                None => t.sql.clone(),
+            };
+            TableInfo { sql, ..t.clone() }
+        };
+        fixed(self) == fixed(other)
+    }
+
     pub fn full_name(&self) -> String {
         full_name(self.schema.as_deref(), &self.name)
     }

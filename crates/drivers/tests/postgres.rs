@@ -757,7 +757,7 @@ async fn changing_columns() {
     for name in ["low", "n", "ts"] {
         let t = alter::alter(&s, "t_alter.a", name, |c| (c.unique, c.default) = (false, "".into())).await;
         let c = t.columns.iter().find(|c| c.name == name).unwrap();
-        assert!(c.default.is_none() && !ddl::as_new(&t, c).unique, "{name}");
+        assert!(c.default.is_none() && !ddl::as_new(KIND, &t, c).unique, "{name}");
     }
     let before = s.table("t_alter.a").await.unwrap();
     let fails = alter::try_alter(&s, "t_alter.a", "low", |c| (c.not_null, c.unique) = (true, true)).await;

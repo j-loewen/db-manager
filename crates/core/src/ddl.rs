@@ -2,7 +2,8 @@
 
 use crate::dialect::DbKind;
 use crate::schema::{ColumnInfo, IndexInfo, ObjectInfo, ObjectKind, TableInfo, full_name};
-use crate::sql::token::{Token, TokenKind, tokenize};
+use crate::sql::token::{Token, TokenKind, tokenize, unquote};
+use std::ops::Range;
 
 /// A column in the "New table" and "Add column" dialogs.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -38,6 +39,14 @@ fn default(kind: DbKind, text: &str) -> String {
     if sql && kind == DbKind::MySql && t.ends_with(')') && !t.starts_with(['(', '\'']) {
         let now = ["NOW(", "CURRENT_TIMESTAMP("].iter().any(|f| word.starts_with(f));
         return if now { t.to_string() } else { format!("({t})") };
+    }
+    // SQLite takes every function only in brackets.
+    let function = |t: &str| {
+        t.ends_with(')')
+            && t.split('(').next().is_some_and(|f| !f.is_empty() && f.chars().all(|c| c.is_alphanumeric() || c == '_'))
+    };
+    if !sql && kind == DbKind::Sqlite && function(t) {
+        return format!("({t})");
     }
     if sql { t.to_string() } else { kind.literal(&crate::Value::text(t)) }
 }
@@ -121,30 +130,43 @@ pub fn add_column(kind: DbKind, table: &str, c: &NewColumn) -> Result<String, St
     Ok(format!("ALTER TABLE {} ADD COLUMN {}", kind.quote_table(table), column(kind, c, false)))
 }
 
+/// The kind of an index that belongs to the primary key, where it has no SQL.
+pub const PRIMARY: &str = "primary key";
+
 /// The indexes that make the values of just this column unique, without the
 /// primary key.
 fn unique_indexes<'a>(t: &'a TableInfo, column: &str) -> Vec<&'a IndexInfo> {
     let same = |i: &&IndexInfo| {
-        i.unique && i.columns == [column] && i.filter.is_none() && !(i.automatic && i.sql.contains(" PRIMARY KEY"))
+        let primary = i.automatic && (i.sql.contains(" PRIMARY KEY") || i.kind == PRIMARY);
+        i.unique && i.columns == [column] && i.filter.is_none() && !primary
     };
     t.indexes.iter().filter(same).collect()
 }
 
+/// SQLite tells the default `(datetime('now'))` without its brackets.
+fn in_brackets(sql: &str) -> String {
+    let tokens = tokenize(sql, DbKind::Sqlite);
+    let code: Vec<&Token> = tokens.iter().filter(|t| t.is_code()).collect();
+    let signed = matches!(code.as_slice(), [sign, _] if matches!(sign.text(sql), "+" | "-"));
+    if code.len() > 1 && !signed { format!("({sql})") } else { sql.to_string() }
+}
+
 /// A column as it is, for a dialog that changes it.
-pub fn as_new(t: &TableInfo, c: &ColumnInfo) -> NewColumn {
+pub fn as_new(kind: DbKind, t: &TableInfo, c: &ColumnInfo) -> NewColumn {
+    let default = c.default.as_ref().map(|d| if kind == DbKind::Sqlite { in_brackets(d) } else { d.clone() });
     NewColumn {
         name: c.name.clone(),
         type_name: c.type_name.clone(),
         key: c.key > 0,
         not_null: c.not_null,
         unique: !unique_indexes(t, &c.name).is_empty(),
-        default: if c.auto { String::new() } else { c.default.clone().unwrap_or_default() },
+        default: default.filter(|_| !c.auto).unwrap_or_default(),
     }
 }
 
 /// Whether more than the name of a column can be changed here.
-pub fn can_alter(kind: DbKind, c: &ColumnInfo) -> bool {
-    kind != DbKind::Sqlite && (c.auto || !c.generated)
+pub fn can_alter(c: &ColumnInfo) -> bool {
+    c.auto || !c.generated
 }
 
 /// The type has a collation, or in MySQL a character set.
@@ -170,7 +192,7 @@ fn collated(type_name: &str, c: &ColumnInfo) -> String {
 /// The statements that make a column of the table as wanted. `key` counts for
 /// nothing here.
 pub fn alter_column(kind: DbKind, t: &TableInfo, old: &ColumnInfo, new: &NewColumn) -> Result<Vec<String>, String> {
-    let now = as_new(t, old);
+    let now = as_new(kind, t, old);
     // The name as it is needs no quotes to keep its case.
     let name = if new.name.trim() == old.name { old.name.clone() } else { kind.stored_name(&new.name) };
     if name.is_empty() {
@@ -180,7 +202,7 @@ pub fn alter_column(kind: DbKind, t: &TableInfo, old: &ColumnInfo, new: &NewColu
         return Err(format!("There is already a column named {name}."));
     }
     let type_name = new.type_name.trim();
-    if type_name.is_empty() {
+    if type_name.is_empty() && kind != DbKind::Sqlite {
         return Err("The column needs a type.".into());
     }
     let change = Change {
@@ -195,7 +217,7 @@ pub fn alter_column(kind: DbKind, t: &TableInfo, old: &ColumnInfo, new: &NewColu
     if !renamed && !change.any() {
         return Err("Nothing is changed yet.".into());
     }
-    if change.any() && !can_alter(kind, old) {
+    if change.any() && !can_alter(old) {
         return Err("Only the name of this column can be changed here.".into());
     }
     if old.key > 0 && !new.not_null && change.null_changed {
@@ -207,6 +229,9 @@ pub fn alter_column(kind: DbKind, t: &TableInfo, old: &ColumnInfo, new: &NewColu
     let mut out = Vec::new();
     if kind == DbKind::MySql && change.any() {
         return mysql_alter(t, old, &name, &change).map(|sql| vec![sql]);
+    }
+    if kind == DbKind::Sqlite && change.any() {
+        return sqlite_alter(t, old, &name, &change);
     }
     let table = kind.quote_table(&t.full_name());
     let column = kind.quote(&old.name);
@@ -372,6 +397,243 @@ fn postgres_alter(table: &str, column: &str, old: &ColumnInfo, change: &Change, 
     if change.null_changed {
         alter(format!("{} NOT NULL", if change.not_null { "SET" } else { "DROP" }));
     }
+}
+
+/// A statement that the SQLite driver runs in its own way: it fails when more
+/// foreign keys point to nothing than before. Its presence also says that a
+/// table is made anew, which must not have changed since it was read.
+pub const KEY_CHECK: &str = "PRAGMA foreign_key_check";
+
+/// SQLite can change next to nothing of a column: the table is made anew.
+fn sqlite_alter(t: &TableInfo, old: &ColumnInfo, name: &str, change: &Change) -> Result<Vec<String>, String> {
+    let kind = DbKind::Sqlite;
+    let table = kind.quote(&t.name);
+    let mut out = Vec::new();
+    let gone = if change.unique == Some(false) { unique_indexes(t, &old.name) } else { Vec::new() };
+    let in_table = gone.iter().any(|i| i.automatic);
+    if change.type_name.is_some() || change.null_changed || change.default_changed || in_table {
+        let new = format!("dbm_new_{}", t.name);
+        let (create, tokens_after) = sqlite_create(t, old, change, in_table, &new)?;
+        let new = kind.quote(&new);
+        let is = |c: &ColumnInfo, name: &str| c.name.eq_ignore_ascii_case(name);
+        let mut names: Vec<String> = t.columns.iter().filter(|c| !c.generated).map(|c| kind.quote(&c.name)).collect();
+        // The hidden number of a row stays as well, where there is one.
+        let type_name = |c: &ColumnInfo| match change.type_name {
+            Some(new) if c.name == old.name => new.to_string(),
+            _ => c.type_name.clone(),
+        };
+        let keys: Vec<&ColumnInfo> = t.columns.iter().filter(|c| c.key > 0).collect();
+        let numbered =
+            |of: &dyn Fn(&ColumnInfo) -> String| matches!(keys[..], [k] if of(k).eq_ignore_ascii_case("INTEGER"));
+        let hidden = ["rowid", "_rowid_", "oid"].into_iter().find(|n| !t.columns.iter().any(|c| is(c, n)));
+        if let Some(hidden) = hidden.filter(|_| !numbered(&type_name) && !tokens_after.contains(&"WITHOUT".into())) {
+            names.insert(0, hidden.into());
+        }
+        let names = names.join(", ");
+        let warning = if numbered(&|c| c.type_name.clone()) && !numbered(&type_name) {
+            "-- SQLite numbers new rows only while the type of the key is INTEGER.\n"
+        } else {
+            ""
+        };
+        // Views, triggers and keys of other tables shall go on naming this one.
+        out.push(format!("{warning}PRAGMA legacy_alter_table = ON"));
+        let counted = tokenize(&create, kind).iter().any(|t| t.text(&create).eq_ignore_ascii_case("AUTOINCREMENT"));
+        out.push(create);
+        out.push(format!("INSERT INTO {new} ({names}) SELECT {names} FROM {table}"));
+        if counted {
+            let text = |s: &str| kind.literal(&crate::Value::text(s));
+            let (old, new) = (text(&t.name), text(&format!("dbm_new_{}", t.name)));
+            out.push(format!("DELETE FROM sqlite_sequence WHERE name = {new}"));
+            out.push(format!(
+                "INSERT INTO sqlite_sequence (name, seq) SELECT {new}, seq FROM sqlite_sequence WHERE name = {old}"
+            ));
+        }
+        out.push(format!("DROP TABLE {table}"));
+        out.push(format!("ALTER TABLE {new} RENAME TO {table}"));
+        let dropped = |i: &IndexInfo| gone.iter().any(|g| g.name == i.name);
+        out.extend(t.indexes.iter().filter(|i| !i.automatic && !dropped(i)).map(|i| i.sql.clone()));
+        out.extend(t.triggers.iter().map(|x| x.sql.clone()));
+        out.push("PRAGMA legacy_alter_table = OFF".into());
+        out.push(KEY_CHECK.into());
+    } else {
+        out.extend(gone.iter().map(|i| format!("DROP INDEX {}", kind.quote(&i.name))));
+        if !gone.is_empty() {
+            out.push(KEY_CHECK.into());
+        }
+    }
+    if change.unique == Some(true) {
+        let base = format!("{}_{name}_unique", t.name);
+        let taken = |n: &str| t.indexes.iter().any(|i| i.name.eq_ignore_ascii_case(n));
+        let free = (2..).map(|n| format!("{base}{n}")).find(|n| !taken(n)).unwrap_or_default();
+        let index = kind.quote(if taken(&base) { &free } else { &base });
+        out.push(format!("CREATE UNIQUE INDEX {index} ON {table} ({})", kind.quote(&old.name)));
+    }
+    if name != old.name {
+        out.push(format!("ALTER TABLE {table} RENAME COLUMN {} TO {}", kind.quote(&old.name), kind.quote(name)));
+    }
+    Ok(out)
+}
+
+/// What follows the name of a column in SQLite: the type, which may be empty,
+/// then each constraint, by the numbers of the pieces.
+fn sqlite_parts(sql: &str, code: &[Token]) -> Vec<Range<usize>> {
+    const STARTS: [&str; 11] = [
+        "CONSTRAINT",
+        "PRIMARY",
+        "NOT",
+        "NULL",
+        "UNIQUE",
+        "CHECK",
+        "DEFAULT",
+        "COLLATE",
+        "REFERENCES",
+        "GENERATED",
+        "AS",
+    ];
+    let word = |i: usize| match code.get(i) {
+        Some(t) if t.kind == TokenKind::Word => t.text(sql).to_uppercase(),
+        _ => String::new(),
+    };
+    let mut cuts = vec![1];
+    let (mut depth, mut i) = (0, 1);
+    while i < code.len() {
+        match code[i].kind {
+            TokenKind::Open => depth += 1,
+            TokenKind::Close => depth -= 1,
+            _ if depth > 0 => {}
+            _ => {
+                let now = word(i);
+                // ON DELETE SET NULL, NOT DEFERRABLE
+                let inside = word(i - 1) == "SET" || (now == "NOT" && word(i + 1) == "DEFERRABLE");
+                if STARTS.contains(&now.as_str()) && !inside {
+                    cuts.push(i);
+                    // Its name, and what it is the name of.
+                    if now == "CONSTRAINT" {
+                        i += 2;
+                    }
+                    // What comes next belongs to it, whatever it is.
+                    if matches!(word(i).as_str(), "NOT" | "DEFAULT")
+                        && code.get(i + 1).is_some_and(|t| t.kind != TokenKind::Open)
+                    {
+                        i += 1;
+                    }
+                }
+            }
+        }
+        i += 1;
+    }
+    cuts.push(code.len());
+    cuts.windows(2).map(|w| w[0]..w[1]).collect()
+}
+
+/// The CREATE TABLE with the changed column under another name, all else as it
+/// was written; and the words after its closing bracket.
+fn sqlite_create(
+    t: &TableInfo,
+    old: &ColumnInfo,
+    change: &Change,
+    no_unique: bool,
+    new_name: &str,
+) -> Result<(String, Vec<String>), String> {
+    let kind = DbKind::Sqlite;
+    let sql = t.sql.as_str();
+    let strange = || "The SQL of this table is not understood. Use a query.".to_string();
+    let code: Vec<Token> = tokenize(sql, kind).into_iter().filter(Token::is_code).collect();
+    let is = |t: &Token, word: &str| t.kind == TokenKind::Word && t.text(sql).eq_ignore_ascii_case(word);
+    let named = |t: &Token, name: &str| {
+        let text = t.text(sql);
+        let text = if text.starts_with(['[', '"', '`', '\'']) { unquote(text) } else { text.into() };
+        text.eq_ignore_ascii_case(name)
+    };
+    let open = code.iter().position(|t| t.kind == TokenKind::Open).ok_or_else(strange)?;
+    if open < 3 || !is(&code[0], "CREATE") || !is(&code[1], "TABLE") || !named(&code[open - 1], &t.name) {
+        return Err(strange());
+    }
+    // What stands between the commas.
+    let (mut items, mut from, mut depth, mut close) = (Vec::new(), open + 1, 1, None);
+    for (i, t) in code.iter().enumerate().skip(open + 1) {
+        match t.kind {
+            TokenKind::Open => depth += 1,
+            TokenKind::Close => depth -= 1,
+            _ => {}
+        }
+        if depth == 0 || (depth == 1 && t.kind == TokenKind::Comma) {
+            items.push(from..i);
+            from = i + 1;
+        }
+        if depth == 0 {
+            close = Some(i);
+            break;
+        }
+    }
+    let close = close.ok_or_else(strange)?;
+    let item = items.iter().find(|r| code[(*r).clone()].first().is_some_and(|t| named(t, &old.name)));
+    let item = item.cloned().ok_or_else(strange)?;
+    let column = &code[item];
+    let parts = sqlite_parts(sql, column);
+    let mut edits: Vec<(Range<usize>, String)> = vec![(code[open - 1].start..code[open - 1].end, kind.quote(new_name))];
+    let after = |i: usize| column[i - 1].end;
+    // The word that says what a constraint is.
+    let what = |r: &Range<usize>| {
+        let at = r.start + if is(&column[r.start], "CONSTRAINT") { 2 } else { 0 };
+        column.get(at).map(|t| t.text(sql).to_uppercase()).unwrap_or_default()
+    };
+    // Not a comment that stands before it, nor the end of its line.
+    let without = |r: &Range<usize>| {
+        let start = column[r.start].start;
+        let blank = sql[after(r.start)..start].trim().is_empty();
+        (if blank { after(r.start) } else { start })..after(r.end)
+    };
+    let mut added = String::new();
+    let type_part = &parts[0];
+    if let Some(new) = change.type_name {
+        if type_part.is_empty() {
+            added = format!(" {new}");
+        } else {
+            edits.push((column[type_part.start].start..after(type_part.end), new.to_string()));
+        }
+    }
+    let rest = &parts[1..];
+    if change.null_changed {
+        let all = rest.iter().filter(|r| matches!(what(r).as_str(), "NOT" | "NULL"));
+        edits.extend(all.map(|r| (without(r), String::new())));
+        if change.not_null {
+            added.push_str(" NOT NULL");
+        }
+    }
+    if change.default_changed {
+        edits.extend(rest.iter().filter(|r| what(r) == "DEFAULT").map(|r| (without(r), String::new())));
+        if let Some(d) = change.default_sql(kind) {
+            added.push_str(&format!(" DEFAULT {d}"));
+        }
+    }
+    if no_unique {
+        let before = edits.len();
+        edits.extend(rest.iter().filter(|r| what(r) == "UNIQUE").map(|r| (without(r), String::new())));
+        // UNIQUE (a) for the table, with the comma before it.
+        for r in &items[1..] {
+            let item = &code[r.clone()];
+            let at = if item.first().is_some_and(|t| is(t, "CONSTRAINT")) { 2 } else { 0 };
+            let Some([unique, open, column, rest @ ..]) = item.get(at..) else { continue };
+            let alone = rest.iter().take_while(|t| t.kind != TokenKind::Close).all(|t| t.kind != TokenKind::Comma);
+            if is(unique, "UNIQUE") && open.kind == TokenKind::Open && named(column, &old.name) && alone {
+                edits.push((code[r.start - 1].start..code[r.end - 1].end, String::new()));
+            }
+        }
+        if edits.len() == before {
+            return Err(strange());
+        }
+    }
+    let at = after(type_part.end);
+    edits.push((at..at, added));
+    // From the end, so that the places before stay right. What is added comes
+    // after a type that is replaced.
+    edits.sort_by_key(|e| (e.0.start, e.0.end));
+    let mut out = sql.to_string();
+    for (range, new) in edits.into_iter().rev() {
+        out.replace_range(range, &new);
+    }
+    Ok((out, code[close..].iter().map(|t| t.text(sql).to_uppercase()).collect()))
 }
 
 /// What follows a column's name in MySQL's CREATE TABLE: the type, then each
@@ -627,7 +889,7 @@ mod tests {
         };
         let k = DbKind::Postgres;
         let t = table(k, &old, "");
-        let same = as_new(&t, &old);
+        let same = as_new(k, &t, &old);
         let alter = |c: &NewColumn| alter_column(k, &t, &old, c);
         assert!(alter(&same).unwrap_err().contains("Nothing"));
         assert!(alter(&NewColumn { name: "ID".into(), ..same.clone() }).unwrap_err().contains("already"));
@@ -677,7 +939,7 @@ mod tests {
         let on_null = crate::schema::Kept { on_null: true, ..Default::default() };
         let old = ColumnInfo { not_null: true, default: Some("3".into()), kept: on_null, ..old };
         let t = table(k, &old, "");
-        let same = as_new(&t, &old);
+        let same = as_new(k, &t, &old);
         let alter = |c: NewColumn| alter_column(k, &t, &old, &c).unwrap().join(";");
         let a = "ALTER TABLE \"s\".\"t\" MODIFY (\"a\"";
         assert_eq!(alter(NewColumn { default: "4".into(), ..same.clone() }), format!("{a} DEFAULT ON NULL 4)"));
@@ -704,7 +966,7 @@ mod tests {
             ..Default::default()
         };
         let t = table(k, &old, &format!("CREATE TABLE `t` (\n  `id` int,\n  `a` {line},\n  KEY `a` (`a`)\n)"));
-        let same = as_new(&t, &old);
+        let same = as_new(k, &t, &old);
         let alter = |c: NewColumn| alter_column(k, &t, &old, &c).unwrap().join(";");
         assert_eq!(
             alter(NewColumn { name: "b".into(), type_name: "varchar(9)".into(), not_null: false, ..same.clone() }),
@@ -717,9 +979,65 @@ mod tests {
         assert!(number.ends_with("CHECK (`a` <> 'x'), ADD UNIQUE (`a`)"), "{number}");
         assert_eq!(alter(NewColumn { unique: true, ..same.clone() }), "ALTER TABLE `t` ADD UNIQUE (`a`)");
         let time = ColumnInfo { type_name: "timestamp".into(), not_null: false, ..old.clone() };
-        let filled = alter_column(k, &t, &time, &NewColumn { not_null: true, ..as_new(&t, &time) }).unwrap();
+        let filled = alter_column(k, &t, &time, &NewColumn { not_null: true, ..as_new(k, &t, &time) }).unwrap();
         assert!(filled[0].starts_with("-- MariaDB writes the current time"), "{}", filled[0]);
         assert_eq!(alter(NewColumn { name: "b".into(), ..same }), "ALTER TABLE `t` RENAME COLUMN `a` TO `b`");
+    }
+
+    #[test]
+    fn altering_sqlite() {
+        let k = DbKind::Sqlite;
+        let old = ColumnInfo {
+            name: "a".into(),
+            type_name: "VARCHAR(5)".into(),
+            not_null: true,
+            default: Some("datetime('now')".into()),
+            ..Default::default()
+        };
+        let sql = "CREATE TABLE \"t\" (id int, -- the, number\n  a VARCHAR(5) -- NOT NULL\n  CONSTRAINT n NOT NULL ON CONFLICT \
+                   IGNORE DEFAULT (datetime('now')) CONSTRAINT u UNIQUE CHECK (a <> 'x, y') REFERENCES p (x) ON DELETE SET NULL \
+                   NOT DEFERRABLE COLLATE NOCASE, b, CONSTRAINT v UNIQUE (\"A\" DESC) ON CONFLICT FAIL, UNIQUE (a, b)) STRICT";
+        let unique = IndexInfo { unique: true, automatic: true, columns: vec!["a".into()], ..Default::default() };
+        let t = TableInfo { indexes: vec![unique], ..table(k, &old, sql) };
+        let same = as_new(k, &t, &old);
+        assert_eq!((same.default.as_str(), same.unique), ("(datetime('now'))", true));
+        let create = |c: NewColumn| alter_column(k, &t, &old, &c).unwrap()[1].clone();
+        let new = sql.replace("\"t\"", "[dbm_new_t]");
+        assert_eq!(
+            create(NewColumn { type_name: "TEXT".into(), ..same.clone() }),
+            new.replace("a VARCHAR(5)", "a TEXT")
+        );
+        assert_eq!(create(NewColumn { type_name: "".into(), ..same.clone() }), new.replace("a VARCHAR(5)", "a "));
+        assert_eq!(
+            create(NewColumn { not_null: false, ..same.clone() }),
+            new.replace("CONSTRAINT n NOT NULL ON CONFLICT IGNORE", "")
+        );
+        assert_eq!(
+            create(NewColumn { default: "date('now')".into(), ..same.clone() }),
+            new.replace(" DEFAULT (datetime('now'))", "").replace("(5) --", "(5) DEFAULT (date('now')) --")
+        );
+        assert_eq!(
+            create(NewColumn { unique: false, ..same.clone() }),
+            new.replace(" CONSTRAINT u UNIQUE", "").replace(", CONSTRAINT v UNIQUE (\"A\" DESC) ON CONFLICT FAIL", "")
+        );
+
+        // No type yet; only a name or an index needs no new table.
+        let old = ColumnInfo { name: "b".into(), ..Default::default() };
+        let t = table(k, &old, "CREATE TABLE t(a,b)");
+        let same = as_new(k, &t, &old);
+        let all = NewColumn { type_name: "INT".into(), not_null: true, default: "-1".into(), ..same.clone() };
+        assert_eq!(
+            alter_column(k, &t, &old, &all).unwrap()[1],
+            "CREATE TABLE [dbm_new_t](a,b INT NOT NULL DEFAULT -1)"
+        );
+        assert_eq!(
+            alter_column(k, &t, &old, &NewColumn { name: "c".into(), unique: true, ..same }).unwrap(),
+            ["CREATE UNIQUE INDEX [t_c_unique] ON [t] ([b])", "ALTER TABLE [t] RENAME COLUMN [b] TO [c]"]
+        );
+        for (told, shown) in [("-1", "-1"), ("'a b'", "'a b'"), ("1 + 2", "(1 + 2)"), ("CURRENT_TIME", "CURRENT_TIME")]
+        {
+            assert_eq!(in_brackets(told), shown);
+        }
     }
 
     #[test]

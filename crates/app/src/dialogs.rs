@@ -2,6 +2,7 @@
 
 use crate::state::*;
 use crate::*;
+use dbm_core::schema::TableInfo;
 use dbm_core::value::{Affinity, size};
 use dbm_core::{DbKind, Value};
 use slint::{Model, ModelRc, VecModel};
@@ -149,17 +150,23 @@ pub fn edited(a: &mut App) {
 
 /// A dialog whose fields make SQL that changes the structure.
 pub fn structure(a: &mut App, conn: &str, preview: impl Fn(&App) -> Result<String, String> + 'static) {
-    structure_all(a, conn, move |a| preview(a).map(|sql| vec![sql]));
+    structure_all(a, conn, None, move |a| preview(a).map(|sql| vec![sql]));
 }
 
-/// The same for several statements.
-pub fn structure_all(a: &mut App, conn: &str, preview: impl Fn(&App) -> Result<Vec<String>, String> + 'static) {
+/// The same for several statements, and for a table that must still be as it
+/// was.
+pub fn structure_all(
+    a: &mut App,
+    conn: &str,
+    before: Option<TableInfo>,
+    preview: impl Fn(&App) -> Result<Vec<String>, String> + 'static,
+) {
     a.dialog.preview = Some(Box::new(preview));
     let conn = conn.to_string();
     a.dialog.accept = Some(Box::new(move |a| {
         let Some(sql) = a.dialog.preview.as_ref().map(|p| p(a)) else { return };
         match sql {
-            Ok(sql) => tree_ui::change(a, &conn, sql, |_| {}),
+            Ok(sql) => tree_ui::change_table(a, &conn, before.clone(), sql, |_| {}),
             Err(missing) => a.ui().global::<DialogState>().set_error(missing.into()),
         }
     }));
