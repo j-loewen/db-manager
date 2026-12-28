@@ -365,6 +365,8 @@ fn wire(ui: &MainWindow) {
     s.on_add_index(|| with(structure_ui::add_index));
     s.on_drop_index(|i| with(|a| structure_ui::drop_index(a, i)));
     s.on_drop_trigger(|i| with(|a| structure_ui::drop_trigger(a, i)));
+    s.on_add_key(|| with(structure_ui::add_key));
+    s.on_drop_key(|i| with(|a| structure_ui::drop_key(a, i)));
     s.on_copy_sql(|| with(structure_ui::copy_sql));
     s.on_save(|| with(structure_ui::save));
     s.on_discard(|| with(structure_ui::discard));
@@ -387,6 +389,9 @@ fn wire(ui: &MainWindow) {
     });
     s.on_add_column(|| with(structure_ui::dialog_add_column));
     s.on_remove_column(|i| with(|a| structure_ui::dialog_remove_column(a, i)));
+    s.on_key_table_edited(|| with(structure_ui::key_table_edited));
+    s.on_add_pair(|| with(structure_ui::add_pair));
+    s.on_remove_pair(|i| with(|a| structure_ui::remove_pair(a, i)));
     s.on_set_null(|| with(dialogs::set_null));
     s.on_load_file(|| with(dialogs::load_file));
     s.on_save_file(|| with(dialogs::save_file));

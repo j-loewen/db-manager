@@ -360,7 +360,8 @@ async fn constraints(c: &mut Client, oid: &str, t: &mut TableInfo) -> Result<Vec
     };
     let sql = format!(
         "SELECT k.contype::text, quote_ident(k.conname), pg_get_constraintdef(k.oid), {}, fn.nspname::text,
-         f.relname::text, {}, k.confupdtype::text, k.confdeltype::text FROM pg_catalog.pg_constraint k
+         f.relname::text, {}, k.confupdtype::text, k.confdeltype::text,
+         k.conname::text FROM pg_catalog.pg_constraint k
          LEFT JOIN pg_catalog.pg_class f ON f.oid = k.confrelid
          LEFT JOIN pg_catalog.pg_namespace fn ON fn.oid = f.relnamespace
          WHERE k.conrelid = {oid} AND k.contype IN ('p', 'u', 'x', 'f', 'c')
@@ -390,6 +391,7 @@ async fn constraints(c: &mut Client, oid: &str, t: &mut TableInfo) -> Result<Vec
                 }
             }
             "f" => t.foreign_keys.push(ForeignKey {
+                name: s(&r[9]),
                 columns,
                 table: full_name(opt(&r[4]).as_deref(), &s(&r[5])),
                 to_columns: list(&r[6]),

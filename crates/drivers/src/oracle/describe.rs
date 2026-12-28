@@ -419,6 +419,7 @@ fn constraints(
                     &first[5..7],
                 )?;
                 let k = ForeignKey {
+                    name: s(&first[0]),
                     columns,
                     // Hidden from logins without rights on it.
                     table: to.first().map_or_else(|| "?".into(), |r| full_name(opt(&first[5]).as_deref(), &s(&r[0]))),

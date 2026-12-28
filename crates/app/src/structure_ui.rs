@@ -275,9 +275,11 @@ pub fn show(a: &mut App, id: i32) {
             let to: Vec<&str> = k.to_columns.iter().filter(|c| !c.is_empty()).map(String::as_str).collect();
             let to = if to.is_empty() { k.table.clone() } else { format!("{} ({})", k.table, to.join(", ")) };
             let rules = rule("on delete", &k.on_delete) + &rule("on update", &k.on_update);
+            let name = if k.name.is_empty() { String::new() } else { format!(" · {}", k.name) };
             StructureItem {
                 name: k.columns.join(", ").into(),
-                detail: format!("→ {to}{rules}").into(),
+                detail: format!("→ {to}{rules}{name}").into(),
+                can_drop: !read_only,
                 ..Default::default()
             }
         })
@@ -829,5 +831,169 @@ pub fn new_index(a: &mut App, conn: &str, table: &str) {
             }
             ddl::create_index(kind, &d.get_name(), &t.full_name(), &order, d.get_unique())
         });
+    });
+}
+
+// --- Foreign keys --------------------------------------------------------------------
+
+fn texts<'a>(all: impl IntoIterator<Item = &'a str>) -> ModelRc<slint::SharedString> {
+    ModelRc::new(VecModel::from(all.into_iter().map(Into::into).collect::<Vec<_>>()))
+}
+
+pub fn add_key(a: &mut App) {
+    let Some((conn, t)) = current(a) else { return };
+    if unsaved_rows(a, &conn, &t.full_name()) {
+        return a.notice(SAVE_FIRST, true);
+    }
+    let kind = a.kind(&conn);
+    let text = if kind == DbKind::Sqlite { "The table is made anew with all its rows." } else { "" };
+    dialogs::open(a, "key", &format!("New foreign key on {}", t.name), text, "Create key");
+    let tables: Vec<String> = a.conns.get(&conn).map_or_else(Vec::new, |c| {
+        c.objects.iter().filter(|o| o.kind == ObjectKind::Table).map(|o| o.full_name()).collect()
+    });
+    let ui = a.ui();
+    let d = ui.global::<DialogState>();
+    d.set_key_table(Default::default());
+    d.set_key_tables(texts(tables.iter().map(String::as_str)));
+    d.set_key_from(texts(t.columns.iter().map(|c| c.name.as_str())));
+    d.set_key_to(texts([]));
+    d.set_key_pairs(ModelRc::new(VecModel::from(vec![KeyPair::default()])));
+    let (delete, update) = ddl::key_rules(kind);
+    d.set_delete_rules(texts(delete.iter().copied()));
+    d.set_update_rules(texts(update.iter().copied()));
+    d.set_delete_rule(0);
+    d.set_update_rule(0);
+    dialogs::structure_all(a, &conn, Some(t.clone()), move |a| {
+        let ui = a.ui();
+        let d = ui.global::<DialogState>();
+        let rule = |all: &[&str], i: i32| {
+            usize::try_from(i).ok().and_then(|i| all.get(i)).map(|r| r.to_string()).unwrap_or_default()
+        };
+        let typed = d.get_key_table();
+        let table = one_of(&d.get_key_tables(), &typed);
+        if table.is_none() && !typed.trim().is_empty() {
+            return Err(format!("There is no table named {}.", typed.trim()));
+        }
+        let mut key = ddl::NewKey {
+            name: d.get_name().into(),
+            table: table.unwrap_or_default(),
+            on_delete: rule(delete, d.get_delete_rule()),
+            on_update: rule(update, d.get_update_rule()),
+            ..Default::default()
+        };
+        for pair in d.get_key_pairs().iter() {
+            // An empty line is not meant as a column.
+            if pair.column.trim().is_empty() && pair.to.trim().is_empty() && d.get_key_pairs().row_count() > 1 {
+                continue;
+            }
+            let find = |all: ModelRc<slint::SharedString>, typed: &str| match one_of(&all, typed) {
+                None if !typed.trim().is_empty() => Err(format!("There is no column named {}.", typed.trim())),
+                found => Ok(found.unwrap_or_default()),
+            };
+            key.columns.push(find(d.get_key_from(), &pair.column)?);
+            key.to_columns.push(find(d.get_key_to(), &pair.to)?);
+        }
+        ddl::add_foreign_key(kind, &t, &key)
+    });
+}
+
+/// The name that was typed, as it is written in the list.
+fn one_of(all: &ModelRc<slint::SharedString>, typed: &str) -> Option<String> {
+    let typed = typed.trim();
+    let same = all.iter().find(|n| n == typed);
+    same.or_else(|| all.iter().find(|n| n.to_lowercase() == typed.to_lowercase())).map(Into::into)
+}
+
+/// Another table to point to: offers its columns and takes its key.
+pub fn key_table_edited(a: &mut App) {
+    let ui = a.ui();
+    let d = ui.global::<DialogState>();
+    d.set_key_to(texts([]));
+    dialogs::edited(a);
+    let Some((conn, t)) = current(a) else { return };
+    let (Some(name), Some(s)) = (one_of(&d.get_key_tables(), &d.get_key_table()), a.session(&conn)) else { return };
+    let (shown, wanted) = (a.dialog_count, name.clone());
+    a.spawn(async move { s.table(&name).await }, move |a, r| {
+        let ui = a.ui();
+        let d = ui.global::<DialogState>();
+        // The dialog was closed, or another table chosen meanwhile.
+        if a.dialog_count != shown || one_of(&d.get_key_tables(), &d.get_key_table()).as_ref() != Some(&wanted) {
+            return;
+        }
+        let to = match r {
+            Ok(to) => to,
+            Err(e) => return d.set_error(e.message.into()),
+        };
+        d.set_key_to(texts(to.columns.iter().map(|c| c.name.as_str())));
+        let mut key: Vec<_> = to.columns.iter().filter(|c| c.key > 0).collect();
+        key.sort_by_key(|c| c.key);
+        if !key.is_empty() {
+            // Without a likely column, what was chosen on this side stays.
+            let old: Vec<KeyPair> = d.get_key_pairs().iter().collect();
+            let pair = |(n, c): (usize, &&schema::ColumnInfo)| KeyPair {
+                column: match likely(&t, &to.name, &c.name) {
+                    Some(name) => name.into(),
+                    None => old.get(n).map(|p| p.column.clone()).unwrap_or_default(),
+                },
+                to: c.name.as_str().into(),
+            };
+            let pairs: Vec<KeyPair> = key.iter().enumerate().map(pair).collect();
+            d.set_key_pairs(ModelRc::new(VecModel::from(pairs)));
+        }
+        dialogs::edited(a);
+    });
+}
+
+/// The column that by its name points to `column` of `table`: customer_id or
+/// CustomerId for the id of customers, or one of the same name outside the key.
+fn likely(t: &TableInfo, table: &str, column: &str) -> Option<String> {
+    let plain = |s: &str| s.to_lowercase().replace(['_', ' '], "");
+    let (table, column) = (plain(table), plain(column));
+    let one = table.strip_suffix('s').unwrap_or(&table);
+    let find = |wanted: String| t.columns.iter().find(|c| c.key == 0 && plain(&c.name) == wanted);
+    find(format!("{one}{column}"))
+        .or_else(|| find(format!("{table}{column}")))
+        .or_else(|| find(column))
+        .map(|c| c.name.clone())
+}
+
+pub fn add_pair(a: &mut App) {
+    let pairs = a.ui().global::<DialogState>().get_key_pairs();
+    if let Some(m) = pairs.as_any().downcast_ref::<VecModel<KeyPair>>() {
+        m.push(KeyPair::default());
+    }
+    dialogs::edited(a);
+}
+
+pub fn remove_pair(a: &mut App, i: i32) {
+    let pairs = a.ui().global::<DialogState>().get_key_pairs();
+    if let (Some(m), Ok(i)) = (pairs.as_any().downcast_ref::<VecModel<KeyPair>>(), usize::try_from(i))
+        && i < m.row_count()
+        && m.row_count() > 1
+    {
+        m.remove(i);
+    }
+    dialogs::edited(a);
+}
+
+pub fn drop_key(a: &mut App, i: i32) {
+    let Some((conn, t)) = current(a) else { return };
+    let Some((i, key)) = usize::try_from(i).ok().and_then(|i| Some((i, t.foreign_keys.get(i)?))) else { return };
+    if unsaved_rows(a, &conn, &t.full_name()) {
+        return a.notice(SAVE_FIRST, true);
+    }
+    let kind = a.kind(&conn);
+    let sql = match ddl::drop_foreign_key(kind, &t, i) {
+        Ok(sql) => sql,
+        Err(e) => return a.error(e),
+    };
+    let title = format!("Drop the foreign key on {}?", key.columns.join(", "));
+    let mut text = format!("The rows stay, but {} is no longer checked against {}.", key.columns.join(", "), key.table);
+    if kind == DbKind::Sqlite {
+        text.push_str(" The table is made anew with all its rows.");
+    }
+    let shown = sql.join(";\n");
+    dialogs::confirm(a, &title, &text, &shown, "Drop", true, move |a| {
+        tree_ui::change_table(a, &conn, Some(t), sql, |_| {});
     });
 }

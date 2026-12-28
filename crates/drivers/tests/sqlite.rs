@@ -138,3 +138,39 @@ async fn changing_columns() {
     assert_eq!(ok(&s, "PRAGMA foreign_keys").await, "1");
     end(s, &path);
 }
+
+#[tokio::test]
+async fn foreign_keys() {
+    let (s, path) = new("keys").await;
+    ok(
+        &s,
+        "CREATE TABLE p (x INT, y INT, PRIMARY KEY (x, y)); INSERT INTO p VALUES (1, 1);
+        CREATE TABLE c (id INTEGER PRIMARY KEY, a INT, b INT -- the last
+        ); INSERT INTO c (id) VALUES (7); CREATE INDEX i ON c (a)",
+    )
+    .await;
+    alter::foreign_keys(&s, "c", "p", ["a", "b", "x", "y"]).await;
+    let t = s.table("c").await.unwrap();
+    assert!(t.sql.contains("-- the last") && t.indexes.len() == 1, "{}", t.sql);
+    assert_eq!(ok(&s, "SELECT * FROM c").await, "7|1|1");
+
+    // Several, and one to the table itself.
+    ok(&s, "CREATE TABLE m (id INTEGER PRIMARY KEY, up INT REFERENCES m (id), c INT CONSTRAINT k REFERENCES c ON DELETE CASCADE,
+        o INT, FOREIGN KEY (o) REFERENCES c (id)); INSERT INTO m VALUES (1, 1, 7, 7), (2, 1, 7, NULL)").await;
+    let t = s.table("m").await.unwrap();
+    let n = t.foreign_keys.iter().position(|k| k.columns == ["c"]).unwrap();
+    s.change_structure(ddl::drop_foreign_key(s.kind(), &t, n).unwrap()).await.unwrap();
+    let t = s.table("m").await.unwrap();
+    assert_eq!(t.foreign_keys.iter().map(|k| k.columns[0].as_str()).collect::<Vec<_>>(), ["o", "up"]);
+    assert_eq!(ok(&s, "SELECT * FROM m").await, "1|1|7|7\n2|1|7|NULL".replace("NULL", &ok(&s, "SELECT NULL").await));
+    // SQLite wants a key or unique index on the other side.
+    let key = ddl::NewKey {
+        columns: vec!["c".into()],
+        table: "c".into(),
+        to_columns: vec!["a".into()],
+        ..Default::default()
+    };
+    let e = s.change_structure(ddl::add_foreign_key(s.kind(), &t, &key).unwrap()).await.unwrap_err();
+    assert!(e.message.contains("mismatch"), "{e}");
+    end(s, &path);
+}

@@ -423,6 +423,8 @@ export global StructureState {
     callback add-index();
     callback drop-index(int);
     callback drop-trigger(int);
+    callback add-key();
+    callback drop-key(int);
     callback copy-sql();
     callback save();
     callback discard();
@@ -441,6 +443,12 @@ export struct NewColumn {
     not-null: bool,
     unique: bool,
     default: string,
+}
+
+/// A column of a foreign key and the one it points to.
+export struct KeyPair {
+    column: string,
+    to: string,
 }
 
 export struct PickItem {
@@ -509,7 +517,7 @@ export global ConnectState {
 }
 
 export global DialogState {
-    /// confirm, prompt, code, cell, table, index, import, queries, connect, password, keys, about; empty: none.
+    /// confirm, prompt, code, cell, table, index, key, import, queries, connect, password, keys, about; empty: none.
     in-out property <string> open;
     in-out property <string> title;
     in-out property <string> text;
@@ -520,7 +528,7 @@ export global DialogState {
     in-out property <bool> busy;
     in-out property <[CodeLine]> code;
     in-out property <int> code-columns;
-    // prompt, table, index
+    // prompt, table, index, key
     in-out property <string> name;
     // cell
     in-out property <string> value;
@@ -536,6 +544,19 @@ export global DialogState {
     // index
     in-out property <[PickItem]> picks;
     in-out property <bool> unique;
+    // key
+    /// The table that the foreign key points to.
+    in-out property <string> key-table;
+    in property <[string]> key-tables;
+    in property <[KeyPair]> key-pairs;
+    /// The columns of this table and of the other.
+    in property <[string]> key-from;
+    in property <[string]> key-to;
+    in property <[string]> delete-rules;
+    /// Empty: the database has none.
+    in property <[string]> update-rules;
+    in-out property <int> delete-rule;
+    in-out property <int> update-rule;
     // queries
     in-out property <[QueryItem]> queries;
     in-out property <int> query-tab;
@@ -552,6 +573,9 @@ export global DialogState {
     callback edited();
     callback add-column();
     callback remove-column(int);
+    callback key-table-edited();
+    callback add-pair();
+    callback remove-pair(int);
     callback set-null();
     callback load-file();
     callback save-file();

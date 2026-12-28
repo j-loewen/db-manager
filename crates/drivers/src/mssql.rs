@@ -1069,6 +1069,7 @@ async fn describe(client: &mut TdsClient, cancel: &CancelHandle, name: &str) -> 
         let first = &part[0];
         let rule = |v: &Value| s(v).replace('_', " ");
         let k = ForeignKey {
+            name: s(&first[0]),
             columns: part.iter().map(|r| s(&r[3])).collect(),
             table: full_name(opt(&first[1]).as_deref(), &s(&first[2])),
             to_columns: part.iter().map(|r| s(&r[4])).collect(),

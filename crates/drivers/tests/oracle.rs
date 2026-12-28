@@ -655,3 +655,11 @@ async fn changing_columns() {
     assert!(fails.is_err());
     assert_eq!(s.table(&table).await.unwrap(), before);
 }
+
+#[tokio::test]
+async fn foreign_keys() {
+    let Some(s) = session("FK").await else { return };
+    ok(&s, "CREATE TABLE fk_p (x NUMBER, y NUMBER, PRIMARY KEY (x, y)); INSERT INTO fk_p VALUES (1, 1);
+        CREATE TABLE \"FK_C c\" (id NUMBER PRIMARY KEY, a NUMBER, b NUMBER); INSERT INTO \"FK_C c\" (id) VALUES (7); COMMIT").await;
+    alter::foreign_keys(&s, &full("FK_C c"), &full("FK_P"), ["A", "B", "X", "Y"]).await;
+}

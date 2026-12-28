@@ -296,6 +296,7 @@ async fn foreign_keys(c: &mut Client, t: &mut TableInfo) -> Result<()> {
         let name = s(&r[0]);
         if name != last {
             t.foreign_keys.push(ForeignKey {
+                name: name.clone(),
                 columns: Vec::new(),
                 table: s(&r[2]),
                 to_columns: Vec::new(),

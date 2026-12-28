@@ -1130,3 +1130,15 @@ async fn changing_columns() {
     assert_eq!(s.table("a").await.unwrap(), before);
     end(&s, "dbmt_alter").await;
 }
+
+#[tokio::test]
+async fn foreign_keys() {
+    let Some(s) = session("dbmt_keys").await else { return };
+    ok(
+        &s,
+        "CREATE TABLE p (x int, y int, PRIMARY KEY (x, y), KEY (y, x)); INSERT INTO p VALUES (1, 1);
+        CREATE TABLE `C c` (id int PRIMARY KEY, a int, b int); INSERT INTO `C c` (id) VALUES (7)",
+    )
+    .await;
+    alter::foreign_keys(&s, "C c", "p", ["a", "b", "x", "y"]).await;
+}

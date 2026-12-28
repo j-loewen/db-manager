@@ -289,6 +289,98 @@ component IndexDialog inherits Dialog {
     Preview { height: 64px; }
 }
 
+component KeyDialog inherits Dialog {
+    has-field: true;
+    dialog-width: 760px;
+    dialog-height: 560px;
+    enter: false;
+    if DialogState.text != "": Text { text: DialogState.text; color: Theme.text-secondary; wrap: word-wrap; }
+    HorizontalLayout {
+        vertical-stretch: 0;
+        height: 48px;
+        spacing: 12px;
+        VerticalLayout {
+            spacing: 4px;
+            horizontal-stretch: 1;
+            Label { text: "Points to the table"; }
+            ChoiceField {
+                text: DialogState.key-table;
+                choices: DialogState.key-tables;
+                edited(t) => { DialogState.key-table = t; DialogState.key-table-edited(); }
+                escaped => { DialogState.cancel(); }
+                init => { self.focus(); }
+            }
+        }
+        VerticalLayout {
+            spacing: 4px;
+            horizontal-stretch: 1;
+            Label { text: "Name of the key"; }
+            Field { text <=> DialogState.name; placeholder: "automatic"; edited => { DialogState.edited(); } escaped => { DialogState.cancel(); } }
+        }
+    }
+    HorizontalLayout {
+        vertical-stretch: 0;
+        spacing: 12px;
+        Label { text: "Column here"; width: 330px; }
+        Label { text: "Column there"; horizontal-stretch: 1; }
+    }
+    ScrollView {
+        vertical-stretch: 1;
+        min-height: 40px;
+        VerticalLayout {
+            spacing: 6px;
+            padding-right: 12px;
+            alignment: start;
+            for pair[i] in DialogState.key-pairs: HorizontalLayout {
+                spacing: 12px;
+                height: 32px;
+                ChoiceField {
+                    width: 330px;
+                    text: pair.column;
+                    choices: DialogState.key-from;
+                    edited(t) => { pair.column = t; DialogState.edited(); }
+                    escaped => { DialogState.cancel(); }
+                }
+                ChoiceField {
+                    horizontal-stretch: 1;
+                    text: pair.to;
+                    choices: DialogState.key-to;
+                    edited(t) => { pair.to = t; DialogState.edited(); }
+                    escaped => { DialogState.cancel(); }
+                }
+                ToolButton {
+                    icon: Icons.trash;
+                    tooltip: "Remove";
+                    enabled: DialogState.key-pairs.length > 1;
+                    clicked => { DialogState.remove-pair(i); }
+                }
+            }
+            HorizontalLayout {
+                alignment: start;
+                ToolButton { text: "Add column"; icon: Icons.plus; clicked => { DialogState.add-pair(); } }
+            }
+        }
+    }
+    HorizontalLayout {
+        vertical-stretch: 0;
+        spacing: 12px;
+        VerticalLayout {
+            spacing: 4px;
+            width: 330px;
+            Label { text: "When the row there is deleted"; }
+            ComboBox { model: DialogState.delete-rules; current-index <=> DialogState.delete-rule; selected => { DialogState.edited(); } }
+        }
+        if DialogState.update-rules.length > 0: VerticalLayout {
+            spacing: 4px;
+            horizontal-stretch: 1;
+            Label { text: "When its key changes"; }
+            ComboBox { model: DialogState.update-rules; current-index <=> DialogState.update-rule; selected => { DialogState.edited(); } }
+        }
+        if DialogState.update-rules.length == 0: Rectangle { horizontal-stretch: 1; }
+    }
+    Preview { height: 110px; }
+}
+
 component QueriesDialog inherits Dialog {
     has-field: true;
     dialog-width: 980px;
@@ -415,6 +507,7 @@ export component Dialogs inherits Rectangle {
     if DialogState.open == "cell": CellDialog { }
     if DialogState.open == "table": TableDialog { }
     if DialogState.open == "index": IndexDialog { }
+    if DialogState.open == "key": KeyDialog { }
     if DialogState.open == "import": ImportDialog { }
     if DialogState.open == "queries": QueriesDialog { }
     if DialogState.open == "connect": ConnectDialog { }

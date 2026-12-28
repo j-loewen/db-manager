@@ -108,8 +108,17 @@ component TableEditor inherits ScrollView {
             drop(i) => { StructureState.drop-index(i); }
         }
         if StructureState.kind == "table": Rectangle { height: 10px; }
-        if StructureState.kind == "table": Heading { text: "Foreign keys"; }
-        if StructureState.kind == "table": Items { items: StructureState.keys; empty: "No foreign keys"; }
+        if StructureState.kind == "table": Heading {
+            text: "Foreign keys";
+            action: "New foreign key";
+            has-action: StructureState.editable;
+            clicked => { StructureState.add-key(); }
+        }
+        if StructureState.kind == "table": Items {
+            items: StructureState.keys;
+            empty: "No foreign keys";
+            drop(i) => { StructureState.drop-key(i); }
+        }
         if StructureState.triggers.length > 0: Rectangle { height: 10px; }
         if StructureState.triggers.length > 0: Heading { text: "Triggers"; }
         if StructureState.triggers.length > 0: Items {

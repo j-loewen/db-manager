@@ -216,8 +216,9 @@ export component ChoiceField inherits Rectangle {
     callback edited(string);
     callback escaped();
     height: 28px;
+    forward-focus: field;
     HorizontalLayout {
-        Field {
+        field := Field {
             text: root.text;
             horizontal-stretch: 1;
             edited(t) => { root.edited(t); }

@@ -198,6 +198,8 @@ pub struct TriggerInfo {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ForeignKey {
+    /// Empty in SQLite, which does not tell it.
+    pub name: String,
     pub columns: Vec<String>,
     pub table: String,
     pub to_columns: Vec<String>,
